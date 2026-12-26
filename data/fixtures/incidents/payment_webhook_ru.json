@@ -1,0 +1,11 @@
+{
+  "incident_id": "INC-PAY-RU-504-001",
+  "title": "Таймаут платёжного вебхука ERR_PAY_WEBHOOK_504 на payments-ru",
+  "description": "Сработал алерт P1 на сервисе payments-ru: всплеск ошибок ERR_PAY_WEBHOOK_504 при обработке уведомлений от эквайринга, заказы зависают в pending_confirmation, вырос queue_lag и latency_p95_ms. Нужно проверить свежие логи, метрики, недавние релизы и состояние orders-db перед эскалацией или откатом.",
+  "service": "payments-ru",
+  "severity": "P1",
+  "reported_at": "2026-12-26T11:30:00Z",
+  "window_minutes": 60,
+  "correlation_id": "corr-pay-ru-504-20261226",
+  "language": "ru"
+}

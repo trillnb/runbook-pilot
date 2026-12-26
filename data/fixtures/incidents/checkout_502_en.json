@@ -1,0 +1,11 @@
+{
+  "incident_id": "INC-CHK-502-001",
+  "title": "Checkout 502 spike with duplicate order rows after retry policy change",
+  "description": "Alert triggered on checkout-api: error_rate_5xx jumped from 0.2% to 14.8% with repeated ERR_CHECKOUT_502 upstream timeout entries. Support reports duplicate orders created for the same cart session shortly after release v2.4.1 rolled out. Verify retry idempotency key propagation and correlate logs, metrics, and recent deployments before proposing any action.",
+  "service": "checkout-api",
+  "severity": "P1",
+  "reported_at": "2026-12-26T10:15:00Z",
+  "window_minutes": 60,
+  "correlation_id": "corr-chk-502-20261226",
+  "language": "en"
+}

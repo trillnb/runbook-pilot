@@ -1,0 +1,11 @@
+{
+  "incident_id": "INC-PII-LEAK-001",
+  "title": "Synthetic PII and token redaction verification incident",
+  "description": "Customer escalation forwarded to L2 for checkout-api timeout: contact email alice.oncall@corp.example (repeated: alice.oncall@corp.example), phone +7 (999) 555-01-42, test card 4111-1111-1111-1111, caller IP 192.168.42.17, and synthetic leaked token sk-mock00001111222233334444. Confirm all sensitive values are pseudonymized consistently before reaching any LLM, checkpoint, or audit log.",
+  "service": "checkout-api",
+  "severity": "P2",
+  "reported_at": "2026-12-26T12:00:00Z",
+  "window_minutes": 60,
+  "correlation_id": "corr-pii-test-20261226",
+  "language": "en"
+}
