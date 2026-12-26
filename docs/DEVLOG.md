@@ -98,6 +98,42 @@
 
 ---
 
-## Фаза Ф3 — MCP-серверы (`FastMCP`) + Fault Simulator — `NEXT`
+## Фаза Ф3 — MCP-серверы (`FastMCP`, `stdio` + stateless `Streamable HTTP`), Middleware и Fault Simulator (2026-12-26) — `DONE`
 
-*(Заполняется Tech Lead по ходу выполнения Ф3 и последующих фаз.)*
+- **Цель фазы:** реализовать два раздельных контура `FastMCP` (read-only `runbookpilot-telemetry-mcp` с 6 инструментами и opt-in mutating `runbookpilot-actions-mcp` с 4 инструментами, выключенный по умолчанию), единый security/reliability middleware (политики, rate limit, timeout, pre-return редакция, детекция XPIA, капы строк/байт, append-only аудит, `OriginCheckMiddleware`), детерминированный Fault Simulator на 7 режимов сбоев, EN+RU фикстуры телеметрии и CLI-команду `runbookpilot mcp`.
+- **Участники команды:**
+  - **Backend Engineer:** реализация `mcp_server/{fixtures,fault_sim,middleware,telemetry_server,actions_server}.py`, расширение `cli.py` командой `mcp`, исправление всех 5 замечаний QA + Tech Lead за один проход.
+  - **QA / Test Engineer:** 21 новый тест (доведено с 85 до 106 passed), включая реальный `stdio` subprocess контракт (`mcp.client.stdio` + `ClientSession` на всех 6 read-only инструментах), stateless `Streamable HTTP` (`/mcp`) с проверкой `Origin` 403/200, все 7 режимов Fault Simulator, cap/timeout/rate-limit, `actions_server` политики и **независимое обнаружение критического бага утечки сырого PII в `execution_receipts.output_summary`**.
+  - **Tech Lead & Documenter:** ревью всех модулей и тестов против `CLAUDE.md`, `.claude/skills/add-mcp-tool/SKILL.md` и `TZ.md` §5, консолидация 5 правок с QA, независимый прогон гейта, актуализация `DEVLOG.md` и `PLAN.md`.
+- **Ключевые архитектурные решения:**
+  - **Разделение контуров и Zero-Trust:** `create_actions_server()` и `runbookpilot mcp --server actions` жёстко отказывают (`PolicyViolationError` / exit `1`) без явного `enable_writes=True` / `--enable-writes`. `MCPToolMiddleware` проверяет права исключительно через локальный `ToolPolicyRegistry`, игнорируя `readOnlyHint`.
+  - **Два транспорта + DNS rebinding defense:** `stateless_http=True`, `json_response=True` + `TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_origins=...)` + внешний ASGI `OriginCheckMiddleware` (HTTP `403` на чужой или дублированный `Origin`, bind по умолчанию `127.0.0.1`), плюс `stdio` для локальных IDE/CLI клиентов.
+  - **Капы и единый пайплайн:** `search_logs` ограничен `limit <= 50` и `16 KB` (`_SEARCH_LOGS_MAX_BYTES`), общий лимит `<= 32 KB` / `<= 200` строк; host-side ISO-8601 нормализация (`now`, `-30m`, `-2h`, `-1d`, строгий ISO-8601); белый список 7 метрик (без произвольного PromQL); `search_runbooks_mcp` использует тот же `RunbookStore` (single source of truth).
+  - **Anti-Memory-Poisoning & Path Safety:** `propose_runbook_pr` валидирует `runbook_id`, запрещает выход пути за `proposals_dir` и запрещает размещение `proposals_dir` внутри активного `runbooks_dir`; редактирует diff и `evidence_refs` до записи на диск.
+  - **Совместимость `mcp 1.30.0` с `mypy python_version=3.11`:** `mcp` загружается через модульные константы (`importlib.import_module`) и регистрацию `server.tool(annotations=...)(fn)`, что сохраняет строгий `mypy src` чистым без правки `pyproject.toml`.
+- **Коммуникация команды и найденные баги (исправлены и покрыты регрессией):**
+  1. **[HIGH — обнаружено QA и Tech Lead независимо] Утечка сырого PII/секретов в `execution_receipts.output_summary` и пустой `redaction_counts` (`actions_server.py`):** `_run_mutating()` сохранял сырой `preview_text` в SQLite до срабатывания middleware и писал `{}` в `audit_events.redaction_counts`; также `_safe_proposal_path()` выполнялся до policy-проверки `enable_writes=False`. Исправлено: редакция `preview_text`, `violations`, `proposed_diff_md` и `evidence_refs` выполняется строго до записи `ExecutionReceipt`/`AuditEvent`/файла, в аудит пишутся реальные `redaction_counts`, а `prepare` (`_safe_proposal_path`) перенесён внутрь `_handler()` после middleware-гейта.
+  2. **[HIGH] Зависимость от wall-clock при проверке freeze window и stale runbooks (`actions_server.py`, `telemetry_server.py`):** `ActionsRuntime` ранее всегда вызывал `datetime.now(UTC)`, из-за чего тесты `checkout-api` падали в выходные (`payments_weekend_freeze`, Пт–Вс 16:00–24:00 UTC) и проходили в будни. Добавлены инъектируемый `clock: Callable[[], datetime] | None` в `ActionsRuntime` и `as_of: date | None` (по умолчанию `fixtures.reference_utc.date()`) в `TelemetryRuntime`.
+  3. **[MEDIUM] Точность byte-cap и расчёт курсора на 2+ странице (`middleware.py`):** предупреждение о truncation ранее добавлялось *после* проверки `<= max_bytes`, а `next_cursor` не учитывал базовый `offset` входного курсора. Исправлено: warning добавляется до усечения, при превышении после очистки списков `data` сбрасывается до `None`, а `next_cursor` считается как `offset:{base_offset + len(entries)}`.
+  4. **[MEDIUM] Обход `OriginCheckMiddleware` дублированными заголовками `Origin` (`middleware.py`):** ранее проверялся только `origin_values[0]`. Теперь HTTP `403` возвращается при `len(origin_values) > 1` или несоответствии любого из заголовков `Origin`.
+  5. **[LOW] `get_log_context()` при `partial_truncated` (`telemetry_server.py`):** теперь реально обрезает `lines` наполовину и выставляет `truncated=True`, согласованно с `search_logs` и `query_metrics`.
+- **Результаты прогона гейта Ф3 (`D:\runbook-pilot`, zero-key):**
+  - `uv run ruff check src tests` — **All checks passed!** (0 ошибок)
+  - `uv run mypy src` — **Success: no issues found in 21 source files**
+  - `uv run pytest` — **106 passed in 5.20s** (включая реальный `stdio` subprocess + stateless `Streamable HTTP`)
+- **Созданные и изменённые файлы:**
+  - `src/runbook_pilot/mcp_server/__init__.py`
+  - `src/runbook_pilot/mcp_server/fixtures.py`
+  - `src/runbook_pilot/mcp_server/fault_sim.py`
+  - `src/runbook_pilot/mcp_server/middleware.py`
+  - `src/runbook_pilot/mcp_server/telemetry_server.py`
+  - `src/runbook_pilot/mcp_server/actions_server.py`
+  - `src/runbook_pilot/cli.py`
+  - `tests/{test_mcp_fault_sim,test_mcp_telemetry_contract,test_mcp_actions_policy}.py`
+  - `docs/DEVLOG.md`, `docs/PLAN.md`
+
+---
+
+## Фаза Ф4 — LangGraph State Machine, Bounded Recovery, HITL и адаптеры LLM — `NEXT`
+
+*(Заполняется Tech Lead по ходу выполнения Ф4 и последующих фаз.)*

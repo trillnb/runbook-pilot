@@ -4,12 +4,20 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import typer
 
 from runbook_pilot import __version__
+from runbook_pilot.audit import AuditRepository
 from runbook_pilot.config import load_settings
+from runbook_pilot.mcp_server import (
+    OriginCheckMiddleware,
+    create_actions_server,
+    create_telemetry_server,
+)
 from runbook_pilot.rag import SQLiteRunbookStore, build_embedder, lint_runbooks
+from runbook_pilot.security import PolicyViolationError
 
 app = typer.Typer(
     name="runbookpilot",
@@ -86,6 +94,84 @@ def lint_runbooks_cmd(
     )
     if not report.ok:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def mcp(
+    transport: Literal["stdio", "http"] = typer.Option(
+        "stdio",
+        "--transport",
+        help="MCP transport: stdio or stateless Streamable HTTP.",
+    ),
+    port: int = typer.Option(
+        8081,
+        "--port",
+        min=1,
+        max=65535,
+        help="HTTP port when --transport http is selected.",
+    ),
+    server_kind: Literal["telemetry", "actions"] = typer.Option(
+        "telemetry",
+        "--server",
+        help="Server contour: read-only telemetry (default) or opt-in actions proxy.",
+    ),
+    enable_writes: bool = typer.Option(
+        False,
+        "--enable-writes",
+        help="Explicit opt-in required to start the mutating actions MCP server.",
+    ),
+    offline_embed: bool = typer.Option(
+        False,
+        "--offline-embed",
+        help="Use deterministic offline HashNgramEmbedder for search_runbooks_mcp.",
+    ),
+) -> None:
+    """Start the RunbookPilot FastMCP server over stdio or stateless Streamable HTTP."""
+    settings = load_settings().model_copy(update={"mcp_port": port})
+    if offline_embed:
+        settings = settings.model_copy(update={"embedder_backend": "hash"})
+
+    audit_repo = AuditRepository(settings.sqlite_path)
+    runbook_store: SQLiteRunbookStore | None = None
+    try:
+        if server_kind == "actions":
+            writes_allowed = enable_writes or settings.enable_writes
+            try:
+                server = create_actions_server(
+                    enable_writes=writes_allowed,
+                    audit_repo=audit_repo,
+                    settings=settings,
+                )
+            except PolicyViolationError as exc:
+                typer.echo(f"Blocked: {exc}", err=True)
+                raise typer.Exit(code=1) from exc
+        else:
+            embedder = build_embedder(settings)
+            runbook_store = SQLiteRunbookStore(settings.sqlite_path, embedder)
+            server = create_telemetry_server(
+                settings=settings,
+                runbook_store=runbook_store,
+                audit_repo=audit_repo,
+            )
+
+        if transport == "stdio":
+            server.run(transport="stdio")
+        else:
+            import uvicorn
+
+            http_app = OriginCheckMiddleware(
+                server.streamable_http_app(),
+                allowed_origins=settings.allowed_origins,
+            )
+            typer.echo(
+                f"Starting runbookpilot-{server_kind}-mcp on "
+                f"http://{settings.bind_host}:{port}/mcp"
+            )
+            uvicorn.run(http_app, host=settings.bind_host, port=port)
+    finally:
+        if runbook_store is not None:
+            runbook_store.close()
+        audit_repo.close()
 
 
 if __name__ == "__main__":
