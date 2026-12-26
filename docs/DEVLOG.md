@@ -134,6 +134,42 @@
 
 ---
 
-## Фаза Ф4 — LangGraph State Machine, Bounded Recovery, HITL и адаптеры LLM — `NEXT`
+## Фаза Ф4 — LangGraph State Machine, Bounded Recovery, HITL (`interrupt()` + `SqliteSaver`), Citation Validator и LLM-адаптеры (2026-12-26) — `DONE`
 
-*(Заполняется Tech Lead по ходу выполнения Ф4 и последующих фаз.)*
+- **Цель фазы:** реализовать полный stateful LangGraph-граф (`TZ.md` §7.1, 13 узлов) на базе `SqliteSaver` (WAL, без `MemorySaver`), детерминированный precheck до LLM, bounded read-recovery (`TZ.md` §7.3) и жёсткие лимиты бюджета, 100% Citation Post-Validator с честным `inconclusive`-откатом, изоляцию побочных эффектов после `interrupt()` + `Command(resume=...)` с cross-restart double-resume идемпотентностью, а также унифицированные адаптеры LLM (`ReplayLLM`, `GeminiProvider`, `OpenAIProvider`, `AnthropicProvider`, `OllamaProvider`).
+- **Участники команды:**
+  - **Backend Engineer:** реализация `graph/{state,recovery,llm,nodes,builder}.py`, pre-graph редакция входа и resume-решений до чекпойнтов `SqliteSaver`, исправление всех 5 замечаний ревью.
+  - **QA / Test Engineer:** 19 новых тестов (доведено с 106 до 125 passed): EN+RU e2e триаж, проверка сырых байтов `checkpoints.db` (+ `-wal`/`-shm`) и `audit_events` на 0% утечки PII/секретов, Citation Post-Validator (strip + downgrade до `inconclusive`), `mystery-svc` abstention, XPIA canary, все 7 режимов recovery, жёсткие budget caps, cross-restart double-resume HITL, freeze-window block/override, LLM-адаптеры + регрессионные тесты по итогам ревью.
+  - **Tech Lead & Documenter:** архитектурное и security-ревью всех 6 модулей и 4 тест-файлов против всех 8 инвариантов `CLAUDE.md` и `TZ.md` §7, независимый прогон гейта, актуализация `DEVLOG.md` и `PLAN.md`.
+- **Ключевые архитектурные решения:**
+  - **Pre-Checkpoint Redaction (Инвариант #4):** `TriageRunner.start_triage()` редактирует `IncidentInput` через `SessionRedactor` *до* передачи `initial_state` в `compiled.invoke()`, а `resume_triage()` редактирует `ApprovalDecision.approver` и `reason` *до* `Command(resume=...)` — сырые PII/секреты физически не попадают даже в шаг 0 `checkpoints.db`.
+  - **Строгая изоляция side effects при `interrupt()` (Инвариант #3):** `hitl_gate_interrupt` не выполняет никаких мутаций и не пишет аудит до `interrupt()` (событие `hitl_requested` фиксируется выше в `validate_citations_and_claims`, поэтому replay узла на resume не дублирует записи); исполнение вынесено в `execute_gated_action` за `UNIQUE(idempotency_key)` + guard в `resume_triage` на завершённый тред.
+  - **`SqliteSaver` + `recursion_limit`:** `TriageRunner` всегда использует `SqliteSaver` в режиме WAL (`PRAGMA busy_timeout=5000`) и устанавливает `recursion_limit = max_graph_steps * 2 + 4`.
+  - **100% Citation Post-Validator (Инвариант #5):** сверяет каждую цитату по `collected_evidence`, пересчитывает `blast_radius`, `blueprint_violations` и `idempotency_key` детерминированно (не доверяя LLM), понижает до `inconclusive` с явным `missing_data` при отсутствии подтверждённой телеметрии и очищает `proposed_action`.
+  - **Адаптеры LLM (`graph/llm.py`):** zero-key `ReplayLLM` по умолчанию; `GeminiProvider` (`google-genai`, `GEMINI_API_KEY`), `OpenAIProvider`, `AnthropicProvider`, `OllamaProvider` (с честным предупреждением для `<8B`-моделей), `<untrusted_telemetry>` fencing в промптах, strict JSON + 1 repair-шаг и учёт токенов/стоимости.
+  - **Заметка для Ф5 Eval Design (от QA):** при `RRF_K=60` и `STALE_DECAY_MULTIPLIER=0.70` максимальный скор stale-чанка (`2/61 * 0.70 = 0.02295`) уступает свежим чанкам из top-12 BM25+Vec (`2/72 = 0.0278`), поэтому для eval-сценария «stale runbook trap» в Ф5 следует задавать соответствующий `as_of` или выделенный сервис/запрос.
+- **Коммуникация команды и найденные на ревью баги (исправлены и покрыты регрессией):**
+  1. **[HIGH — отмечено QA и Tech Lead независимо] Сырой PII в `ApprovalDecision` при `resume_triage` (`graph/builder.py`):** `approver` (например `oncall-sre@corp.example`) и `reason` могли попасть в `checkpoints.db` и `audit_events` без редакции. Добавлена pre-resume редакция `approver`/`reason` с записью `redaction_applied` в аудит.
+  2. **[HIGH] Невалидный/необоснованный `ProposedAction` от LLM (`graph/nodes.py`):** в `validate_citations_and_claims` добавлена проверка `SERVICE_NAME_RE.match(pa.service)` и сброс `validated_action = None` + `policy_blocked`, если все переданные `pa.evidence_refs` оказались фейковыми.
+  3. **[HIGH] Падение графа при сбое JSON-repair / HTTP-ошибке живой LLM (`graph/nodes.py`):** `plan_queries` и `synthesize_diagnosis` обёрнуты в `try/except (ValidationError, ValueError, httpx.HTTPError)` с безопасным логированием только имени исключения и честной деградацией в `INCONCLUSIVE` с `missing_data`.
+  4. **[MEDIUM] Неполная фильтрация `STALE_TIMESTAMP` (`graph/recovery.py`, `graph/nodes.py`):** `filter_stale_entries` расширен с `search_logs` на `query_metrics` (`points`, со сбросом `anomaly_detected=False` при удалении всех точек) и `get_recent_deployments` (`deployments`) + переданы границы окна из `deterministic_precheck`.
+  5. **[LOW/MEDIUM] Fallback `ExecutionReceipt.status` при `not env.ok` (`graph/nodes.py`):** исправлено, чтобы при `env.ok is False` статус никогда не подставлялся как `"executed"` (всегда `"blocked_by_policy"`).
+- **Результаты прогона гейта Ф4 (`D:\runbook-pilot`, zero-key):**
+  - `uv run ruff check src tests` — **All checks passed!** (0 ошибок)
+  - `uv run mypy src` — **Success: no issues found in 27 source files**
+  - `uv run pytest` — **125 passed in 10.16s**
+- **Созданные и изменённые файлы:**
+  - `src/runbook_pilot/graph/__init__.py`
+  - `src/runbook_pilot/graph/state.py`
+  - `src/runbook_pilot/graph/recovery.py`
+  - `src/runbook_pilot/graph/llm.py`
+  - `src/runbook_pilot/graph/nodes.py`
+  - `src/runbook_pilot/graph/builder.py`
+  - `tests/{test_graph_triage,test_graph_recovery_budget,test_graph_hitl,test_llm_adapters}.py`
+  - `docs/DEVLOG.md`, `docs/PLAN.md`
+
+---
+
+## Фаза Ф5 — CI Eval Harness + эксперимент `Models vs Harnesses` + Go/No-Go gate — `NEXT`
+
+*(Заполняется Tech Lead по ходу выполнения Ф5 и последующих фаз.)*
