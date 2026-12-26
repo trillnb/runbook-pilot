@@ -62,6 +62,42 @@
 
 ---
 
-## Фаза Ф2 — Гибридный RAG (SQLite FTS5 + `sqlite-vec` + RRF) + свежесть runbook'ов — `NEXT`
+## Фаза Ф2 — Гибридный RAG (SQLite FTS5 + `sqlite-vec` + SQL RRF) + свежесть runbook'ов и линтер (2026-12-26) — `DONE`
 
-*(Заполняется Tech Lead по ходу выполнения Ф2 и последующих фаз.)*
+- **Цель фазы:** реализовать однофайловый гибридный RAG-движок поверх SQLite WAL (FTS5 BM25 + `sqlite-vec` cosine KNN + чистый SQL RRF `k=60`), heading/code-fence-aware Markdown-чанкер с EN+RU транслитерацией `rb_ref`, контроль свежести (`ttl_days`, `0.70x` decay и `[STALE RUNBOOK WARNING]`), линтер runbook'ов (frontmatter, свежесть, секреты/PII без утечки значений, битые локальные ссылки) и CLI-команды `ingest` / `lint-runbooks`.
+- **Участники команды:**
+  - **Backend Engineer:** pre-flight проверка `sqlite3` (`3.49.1`), `sqlite-vec` (`v0.1.9`) и поддержки `fastembed` (`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`, 384 dim), реализация `rag/{chunker,embedder,store,linter}.py` и команд `cli.py` (`ingest`, `lint-runbooks`), исправление всех 4 замечаний ревью.
+  - **QA / Test Engineer:** 21 новый тест (доведено с 64 до 85 passed) на чанкинг, кириллические `rb_ref`, идемпотентный переиндекс без сирот, доказательство превосходства гибридного RRF над pure-BM25 и pure-vector, `0.70x` decay, FTS5 injection-safety, линтер и CLI + регрессионные тесты по итогам ревью.
+  - **Tech Lead & Documenter:** ревью кода и SQL-логики против `CLAUDE.md` и `TZ.md` §6, независимый прогон гейта, актуализация `DEVLOG.md` и `PLAN.md`.
+- **Ключевые архитектурные решения:**
+  - **SQL-side RRF (`rag/store.py`):** слияние CTE `vec_matches` (cosine KNN через `sqlite-vec`) и `fts_matches` (FTS5 `unicode61` с весами title=`3.0`, section=`2.0`, tags=`4.0`, content=`1.0`) выполняется полностью на стороне SQLite через `UNION ALL` + `SUM(1.0 / (60.0 + rank)) GROUP BY chunk_id` — без выгрузки всего корпуса в Python.
+  - **Безопасный FTS5-поиск:** `_build_fts5_query` экранирует каждый токен в кавычки и разворачивает коды ошибок с подчёркиваниями (`ERR_CHECKOUT_502` → полная фраза + подтокены), защищая от синтаксических и инъекционных ловушек FTS5; при пустом FTS-запросе выполняется fallback в `search_vector`.
+  - **Идемпотентный переиндекс и свежесть:** переиндексация удаляет старые строки по `runbook_id` синхронно из `runbook_chunks`, `runbook_fts` и `runbook_vec` (0 сирот), `runbook_meta` проверяет совпадение `embedder_dim`. Decay `×0.70` при `age_days > ttl_days` применяется поверх расширенного пула RRF-кандидатов с пересортировкой, корректно понижая устаревший `RB-legacy-checkout-v1` (208 дней) ниже свежих runbook'ов, и формирует `[STALE RUNBOOK WARNING: last verified N days ago]`.
+  - **Эмбеддинги (`rag/embedder.py`):** подтверждена поддержка `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384 dim) в `fastembed` (`FastEmbedder` с lazy-импортом через `importlib` для совместимости с `mypy python_version=3.11`, обходя PEP 695 из транзитивного `rpds/__init__.pyi`, и поддержкой `FASTEMBED_CACHE_PATH`); для zero-key unit-тестов и `--offline-embed` реализован детерминированный EN+RU `HashNgramEmbedder` на `blake2b`.
+  - **Anti-Memory-Poisoning:** `RunbookStore` принимает только валидированные `RunbookChunk` (`source_type: runbook | approved_postmortem`) и не содержит автозаписи диагнозов LLM.
+  - **Заметка на масштабирование (от QA/Backend):** текущая фильтрация `service` в `search`/`search_vector` применяется после KNN `k = min(total, max(top_k * 8, 40))`, что точно для MVP-корпуса (40 чанков); при росте корпуса >500 чанков перенести фильтр на метаданные `sqlite-vec` / `pgvector`. Также отмечено на Ф3: при импорте `mcp`/`rpds` может понадобиться `[tool.mypy.overrides]` в `pyproject.toml`.
+- **Коммуникация команды и найденные на ревью баги (исправлены и покрыты регрессией):**
+  1. **[HIGH] Падение `parse_frontmatter` / `lint_runbooks` на битом YAML (`rag/chunker.py`):** `yaml.safe_load` бросал `yaml.YAMLError` (не `ValueError`), роняя линтер вместо выдачи `invalid_frontmatter`. Обёрнуто в `ValueError("Malformed YAML frontmatter: ...")`.
+  2. **[HIGH] Неэкранированная дата `last_verified_date: 2026-12-01` в YAML (`rag/chunker.py`):** `yaml.safe_load` приводил её к `datetime.date`, ломая валидацию `str` в `RunbookFrontmatter`. Добавлен `mode="before"` валидатор, конвертирующий `date` (но не `datetime`) в ISO-строку.
+  3. **[MEDIUM] Дубликаты `runbook_id` между файлами (`rag/linter.py`, `rag/store.py`):** линтер ранее не проверял коллизии `runbook_id`, из-за чего падал `ingest_directory` с `sqlite3.IntegrityError`. Добавлены код ошибки `duplicate_runbook_id` в `lint_runbooks()` и явный `ValueError` в `ingest_directory()`.
+  4. **[LOW/MEDIUM] CommonMark inline-бэктики и ссылки в inline-коде (`rag/chunker.py`, `rag/linter.py`):** строка вида ```` ```inline``` ```` ошибочно открывала fenced-блок, а ссылки внутри inline-кода (`` `[doc](./missing.md)` ``) вызывали ложные `broken_link`. Добавлены `_match_opening_fence()` (правило CommonMark про бэктики в info string) и линейный `_strip_inline_code()` в линтере.
+- **Результаты прогона гейта Ф2 (`D:\runbook-pilot`, zero-key, offline):**
+  - `uv run ruff check src tests` — **All checks passed!** (0 ошибок)
+  - `uv run mypy src` — **Success: no issues found in 15 source files**
+  - `uv run pytest` — **85 passed in 2.03s**
+  - `uv run runbookpilot lint-runbooks --path data/runbooks --as-of 2026-12-26` — exit `0` (`Checked 8 runbooks: 0 error(s), 1 warning(s)` — ожидаемый `stale_legacy_checkout_v1_en.md`)
+- **Созданные и изменённые файлы:**
+  - `src/runbook_pilot/rag/__init__.py`
+  - `src/runbook_pilot/rag/chunker.py`
+  - `src/runbook_pilot/rag/embedder.py`
+  - `src/runbook_pilot/rag/store.py`
+  - `src/runbook_pilot/rag/linter.py`
+  - `src/runbook_pilot/cli.py`
+  - `tests/{test_rag_chunker,test_rag_store,test_rag_linter}.py`
+  - `docs/DEVLOG.md`, `docs/PLAN.md`
+
+---
+
+## Фаза Ф3 — MCP-серверы (`FastMCP`) + Fault Simulator — `NEXT`
+
+*(Заполняется Tech Lead по ходу выполнения Ф3 и последующих фаз.)*
