@@ -1,0 +1,55 @@
+name: CI — Quality & Zero-Key Eval Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python-ci:
+    name: Lint, Typecheck, Tests & Zero-Key Evals
+    runs-on: ubuntu-latest
+    env:
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed_cache
+      RUNBOOKPILOT_MODE: replay
+      RUNBOOKPILOT_LLM_PROVIDER: replay
+      RUNBOOKPILOT_ENABLE_WRITES: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Cache fastembed ONNX models
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.fastembed_cache
+          key: fastembed-${{ runner.os }}-v1-multilingual-minilm
+          restore-keys: |
+            fastembed-${{ runner.os }}-v1-
+
+      - name: Sync dependencies (dev)
+        run: uv sync --extra dev
+
+      - name: Ruff lint
+        run: uv run ruff check src tests
+
+      - name: Mypy strict typecheck
+        run: uv run mypy src
+
+      - name: Pytest suite
+        run: uv run pytest
+
+      # Phase 5 will activate the Go/No-Go eval gate command below:
+      # - name: Zero-Key CI Eval Harness (Go/No-Go)
+      #   run: uv run runbookpilot eval --mode replay --output artifacts/eval_report.json

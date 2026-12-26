@@ -1,0 +1,29 @@
+version: "1.0"
+
+# Org Blueprints — organizational constraints checked BEFORE HITL execution
+# Inspired by real SRE safety needs (blast radius & freeze-window guardrails)
+
+freeze_windows:
+  - name: "payments_weekend_freeze"
+    services: ["checkout-api", "billing-worker"]
+    weekdays: [4, 5, 6]  # Fri, Sat, Sun (UTC)
+    start_hour_utc: 16
+    end_hour_utc: 24
+    blocked_tools: ["rollback_deployment", "restart_worker"]
+
+protected_services:
+  - service: "auth-core"
+    criticality: "tier0"
+    blocked_tools: ["restart_worker", "rollback_deployment"]
+    require_override_reason: true
+    notes: "Global authentication service; never restart or rollback without P0 incident commander override."
+
+  - service: "checkout-api"
+    criticality: "tier1"
+    blocked_tools: []
+    require_override_reason: true
+    notes: "Revenue-critical checkout path; require explicit HITL confirmation and post-check."
+
+# Strict SSRF allowlist for optional external HTTP adapters (empty in zero-key local mode)
+allowed_external_hosts:
+  - "api.github.com"
