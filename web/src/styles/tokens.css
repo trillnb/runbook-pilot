@@ -1,0 +1,177 @@
+/* Graphite Dark instrument tokens — RunbookPilot console */
+:root {
+  color-scheme: dark;
+
+  /* Neutral surface ramp (zero purple/indigo cast) */
+  --bg-rail: #0f0f10;
+  --bg-page: #141415;
+  --bg-card: #19191b;
+  --bg-raised: #232325;
+  --bg-hover: #2a2a2d;
+
+  /* Quiet hairline borders (8% and 14% of primary ink) */
+  --hairline: rgba(237, 237, 237, 0.08);
+  --hairline-strong: rgba(237, 237, 237, 0.14);
+
+  /* Exactly three text roles */
+  --text-primary: #ededed;
+  --text-secondary: #a1a1a6;
+  --text-muted: #85858b;
+
+  /* Single restrained chrome accent (steel-amber) */
+  --accent: #d49a4a;
+  --accent-soft: rgba(212, 154, 74, 0.12);
+  --accent-border: rgba(212, 154, 74, 0.44);
+
+  /* Toned semantic hues */
+  --status-pass: #4cc38a;
+  --status-pass-soft: rgba(76, 195, 138, 0.12);
+  --status-fail: #e5484d;
+  --status-fail-soft: rgba(229, 72, 77, 0.12);
+  --status-warn: #d49a4a;
+  --status-warn-soft: rgba(212, 154, 74, 0.12);
+  --status-neutral-soft: rgba(237, 237, 237, 0.06);
+
+  /* Format-preserving redaction token keycaps */
+  --token-bg: rgba(237, 237, 237, 0.06);
+  --token-border: rgba(237, 237, 237, 0.16);
+  --token-active-bg: rgba(212, 154, 74, 0.22);
+  --token-active-border: #d49a4a;
+
+  /* Typography — Cyrillic-ready IBM Plex pairing */
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Scale (12px floor) */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 24px;
+
+  /* 4px spacing grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Nested radii */
+  --radius-chip: 4px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-panel: 14px;
+
+  /* Motion — single strong ease-out curve */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-med: 200ms;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  overflow-x: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  touch-action: manipulation;
+}
+
+/* Native select dark-mode legibility on Windows Chromium/Edge */
+select,
+select option {
+  background-color: var(--bg-raised);
+  color: var(--text-primary);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Keyboard-only skip link */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: var(--space-2);
+  z-index: 100;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-control);
+  background-color: var(--text-primary);
+  color: var(--bg-page);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.skip-link:focus-visible {
+  left: var(--space-4);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

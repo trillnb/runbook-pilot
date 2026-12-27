@@ -1,0 +1,36 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      RUNBOOKPILOT_MODE: ${RUNBOOKPILOT_MODE:-replay}
+      RUNBOOKPILOT_LLM_PROVIDER: ${RUNBOOKPILOT_LLM_PROVIDER:-replay}
+      RUNBOOKPILOT_LLM_MODEL: ${RUNBOOKPILOT_LLM_MODEL:-gemini-2.5-flash}
+      RUNBOOKPILOT_ENABLE_WRITES: ${RUNBOOKPILOT_ENABLE_WRITES:-false}
+      RUNBOOKPILOT_EMBEDDER_BACKEND: ${RUNBOOKPILOT_EMBEDDER_BACKEND:-hash}
+      RUNBOOKPILOT_ALLOWED_ORIGINS: '["http://127.0.0.1:5173","http://localhost:5173","http://127.0.0.1:8080","http://localhost:8080"]'
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    volumes:
+      - runbookpilot_data:/app/data
+      - runbookpilot_artifacts:/app/artifacts
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  runbookpilot_data:
+  runbookpilot_artifacts:

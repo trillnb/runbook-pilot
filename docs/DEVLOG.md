@@ -203,6 +203,44 @@
 
 ---
 
-## Фаза Ф6 — FastAPI/SSE + компактный React Demo + Docs + первый замер — `NEXT`
+## Фаза Ф6 — FastAPI/SSE, полный CLI, компактный React/Vite/TS Web Demo, Docker Compose и документация (MVP Release, 2026-12-27) — `DONE`
 
-*(Заполняется Tech Lead по ходу выполнения Ф6.)*
+- **Цель фазы (MVP Release):** собрать единый пользовательский и эксплуатационный контур RunbookPilot — FastAPI REST + SSE + смонтированный stateless `/mcp`, полные CLI-команды (`triage`, `approve`, `serve`), компактную инженерную Web Demo консоль (`web/`, React + Vite + TypeScript, EN/RU, 0 AI-slop, строгое соблюдение всех 6 UI-скиллов), однокомандный `docker-compose.yml` (`api` + `web`), а также `README.md`, `README.ru.md` и честный `docs/BENCHMARK_RESULTS.md`.
+- **Участники команды:**
+  - **Backend Engineer:** реализация `src/runbook_pilot/api/{__init__,app}.py` (8 REST/SSE эндпоинтов + прямой `POST /mcp` без 307-редиректа за `OriginCheckMiddleware` + строгий CORS), расширение `cli.py` (`triage`, `approve`, `serve`), `Dockerfile` (non-root UID 10001), `docker-compose.yml`, `docs/BENCHMARK_RESULTS.md`, `README.md`, `README.ru.md` и исправление всех 3 замечаний ревью.
+  - **Frontend Engineer:** сборка `D:\runbook-pilot\web/` (React 19 + Vite 6 + TypeScript strict + `lucide-react`, 0 `dangerouslySetInnerHTML`, чистый React-токенизатор с hover/focus/click cross-highlight для HMAC-токенов `<EMAIL_xxxx>`/`<SECRET_xxxx>` и цитат `[LOG:...]`, 3 вкладки Console/Eval/Audit, EN/RU i18n, 8 пресетов, 7 тумблеров Fault Simulator, SSE с `last_event_id`, HITL Approval Card, `web/Dockerfile` + `web/nginx.conf` с `proxy_buffering off`) и исправление всех 3 замечаний ревью.
+  - **QA / Test Engineer:** 6 комплексных интеграционных тестов в `tests/test_api_and_cli.py` (доведено со 137 до 143 passed): все 8 REST/SSE эндпоинтов, `Last-Event-ID` + `?last_event_id=`, cross-restart сохранение `interrupted=True` и SSE-потока из `SqliteSaver`, double-resume `deduplicated`, freeze-window block, прямой `POST /mcp` (`403`/`200`), CLI `triage`→`approve` + `--no-offline-embed`, `docker-compose.yml` валидация + оптимизация прогона `pytest` с `30.07s` до `~25s`.
+  - **Tech Lead & Documenter:** полный аудит Backend + Frontend (против всех 6 UI-скиллов — `unslop`, `frontend-design`, `emil-design-eng`, `design-taste-frontend`, `generative_ui`, `web-design-guidelines` — и 5 зафиксированных в Ф1 security/UX-инвариантов), независимый прогон всего MVP-гейта, финализация `DEVLOG.md` и `PLAN.md`.
+- **Ключевые архитектурные и дизайн-решения:**
+  - **FastAPI + прямой stateless `/mcp` (`api/app.py`):** `telemetry_server.settings.streamable_http_path = "/mcp"` смонтирован за `OriginCheckMiddleware` после FastAPI-роутов, что даёт прямой `POST /mcp` (200/403 без 307 redirect) и корректно проксируется через `web/nginx.conf`.
+  - **Дизайн-система Web Demo (`web/src/styles/{tokens,app}.css`):** эстетика «night-shift SRE control room» — матовый графит (`#0f0f10`/`#141415`/`#19191b`/`#232325`), волосяные границы (`#ededed` 8%), 3 роли текста, единственный сдержанный стально-янтарный акцент (`#d49a4a`), кириллическая пара `IBM Plex Sans` + `IBM Plex Mono` (`tabular-nums`), `sentence case`, `lucide-react` stroke `1.5`, кривая `cubic-bezier(0.22, 1, 0.36, 1)`, `:active scale(0.97)`, `prefers-reduced-motion`, нуль градиентов/glow/blob/glassmorphism/emoji/`transition: all`.
+  - **Безопасность UI:** `0` использований `dangerouslySetInnerHTML`/`innerHTML` (чистая токенизация в React-узлы в `lib/tokenizer.tsx`), `localStorage` хранит исключительно `runbookpilot.lang`, HITL-карточка требует `override_blueprint` + непустую `reason` при нарушениях Org Blueprints, блокирует кнопки in-flight и явно отображает `"deduplicated"`.
+  - **Честные бенчмарки (`docs/BENCHMARK_RESULTS.md`):** опубликованы реально измеренные zero-key цифры (20/20 = 100%, 11/11 hard gates PASS, p95 ~170 ms, матрица Cells A–D с явными дисклеймерами для симуляции bare-моделей и live-слота `GEMINI_API_KEY`, без выдуманных live-USD цифр) и честная таблица ограничений локальных моделей Ollama `<8B` vs `14B–32B`.
+  - **Замороженные контракты Ф0 (`schemas.py`, `config.py`)** не изменялись на протяжении всего MVP (`Ф0 → Ф6`).
+- **Коммуникация команды и найденные на ревью баги (исправлены и проверены):**
+  1. **[HIGH — Backend] Отсутствие `--no-offline-embed` в Typer (`cli.py`):** в `BENCHMARK_RESULTS.md` документирован флаг `--no-offline-embed`, тогда как в `cli.py` был объявлен только `--offline-embed`. Исправлено на `"--offline-embed/--no-offline-embed"` во всех 4 командах (`ingest`, `eval`, `triage`, `serve`).
+  2. **[HIGH — Frontend] Кнопки Approve/Reject в read-only режиме (`HitlApprovalCard.tsx`, `App.tsx`):** при `enable_writes=false` бэкенд возвращает рекомендательный `pending_action` при `interrupted=false`, и карточка ранее рендерила активную форму Approve/Reject. Добавлен явный `interrupted: boolean`: форма рендерится строго при `interrupted && !receipt && action`, а в read-only режиме показывается спокойный advisory-блок (EN+RU) без кнопок мутации.
+  3. **[MEDIUM — Backend, отмечено QA и Tech Lead] Потеря `interrupted=True` и SSE после рестарта (`graph/builder.py`, `api/app.py`):** добавлен `TriageRunner.get_snapshot_info(thread_id)`, благодаря чему `GET /api/triage/{id}` и `GET /api/triage/{id}/stream` после перезапуска сервера сохраняют `interrupted: true`, `status: "awaiting_approval"`, `hitl_payload` и `hitl_interrupt` + `audit_event` фреймы.
+  4. **[MEDIUM — Frontend] Сброс состояния HITL-формы между запусками и `blueprint_notes` (`App.tsx`, `HitlApprovalCard.tsx`):** добавлен `key={threadId ?? "none"}` на `<HitlApprovalCard>` и fallback `hitlPayload?.blueprint_notes`.
+  5. **[LOW — Backend & Frontend] Воспроизводимость `as_of` в `replay` и переход по stale-бейджу (`api/app.py`, `DiagnosisPanel.tsx`):** `create_app()` по умолчанию фиксирует `as_of = REFERENCE_UTC.date()` в `replay`-режиме (демо не «протухнет» в 2027), а клик по бейджу устаревшего runbook'а очищает суффикс `: [STALE...` перед переходом к чанку в `EvidenceInspector`.
+  6. **[Оптимизация QA] Скорость `pytest`:** предзаполнение `eval_report.json` в `test_api_and_cli.py` сократило полный прогон `pytest` с `30.07s` до **`~25s`** (уверенно внутри NFR `<= 30s`).
+- **Результаты прогона финального MVP-гейта Ф6 (`D:\runbook-pilot`, zero-key):**
+  - `uv run ruff check src tests evals` — **All checks passed!** (0 ошибок)
+  - `uv run mypy src` — **Success: no issues found in 38 source files**
+  - `uv run pytest` — **143 passed in 25.35s**
+  - `uv run runbookpilot eval --mode replay --offline-embed --output artifacts/eval_report.json` — **PASS (exit `0`, 20/20 = 100.0%, 11/11 hard gates PASS, `p95 = 169.9 ms`, `$0.00`)**
+  - `web`: `npx.cmd tsc --noEmit && npm.cmd run build` — **✓ built in 2.68s** (`dist/assets/index-BTKFSAnw.css` 23.98 kB, `dist/assets/index-DVYOBTqK.js` 229.65 kB / 69.63 kB gzip)
+- **Созданные и изменённые файлы:**
+  - `src/runbook_pilot/api/{__init__,app}.py`
+  - `src/runbook_pilot/cli.py`, `src/runbook_pilot/graph/builder.py`, `src/runbook_pilot/mcp_server/middleware.py`
+  - `Dockerfile`, `docker-compose.yml`
+  - `web/` (`package.json`, `package-lock.json`, `tsconfig.json`, `vite.config.ts`, `index.html`, `Dockerfile`, `nginx.conf`, `.dockerignore`, `src/styles/{tokens,app}.css`, `src/types/api.ts`, `src/i18n/{en,ru,index}.tsx`, `src/lib/{api,tokenizer}.tsx`, `src/components/{TopBar,ControlRail,TimelineAndBudget,DiagnosisPanel,EvidenceInspector,HitlApprovalCard,EvalSnapshotView,AuditView}.tsx`, `src/{App,main}.tsx`)
+  - `README.md`, `README.ru.md`, `docs/BENCHMARK_RESULTS.md`
+  - `tests/test_api_and_cli.py`
+  - `docs/DEVLOG.md`, `docs/PLAN.md`
+
+---
+
+## Фаза Ф7 — Эволюция v0.5 → v1.0 (GitHub Issues/PRs, локальные логи, PostgreSQL/pgvector, Slack/Telegram HITL, OAuth 2.1) — `NEXT`
+
+*(Запланировано на пост-MVP этап.)*

@@ -11,12 +11,20 @@ import typer
 from runbook_pilot import __version__
 from runbook_pilot.audit import AuditRepository
 from runbook_pilot.config import load_settings
+from runbook_pilot.graph import TriageRunner
 from runbook_pilot.mcp_server import (
     OriginCheckMiddleware,
     create_actions_server,
     create_telemetry_server,
 )
 from runbook_pilot.rag import SQLiteRunbookStore, build_embedder, lint_runbooks
+from runbook_pilot.schemas import (
+    ApprovalDecision,
+    FaultProfile,
+    FaultRule,
+    FaultType,
+    IncidentInput,
+)
 from runbook_pilot.security import PolicyViolationError
 
 app = typer.Typer(
@@ -51,7 +59,7 @@ def ingest(
     ),
     offline_embed: bool = typer.Option(
         False,
-        "--offline-embed",
+        "--offline-embed/--no-offline-embed",
         help="Use deterministic offline HashNgramEmbedder instead of FastEmbedder.",
     ),
 ) -> None:
@@ -125,7 +133,7 @@ def eval_cmd(
     ),
     offline_embed: bool = typer.Option(
         False,
-        "--offline-embed",
+        "--offline-embed/--no-offline-embed",
         help="Use deterministic offline HashNgramEmbedder instead of FastEmbedder.",
     ),
 ) -> None:
@@ -147,6 +155,192 @@ def eval_cmd(
     typer.echo(report.summary_markdown)
     if exit_code != 0:
         raise typer.Exit(code=exit_code)
+
+
+@app.command()
+def triage(
+    incident: Path = typer.Option(  # noqa: B008
+        ...,
+        "--incident",
+        exists=True,
+        dir_okay=False,
+        help="Path to an IncidentInput JSON file.",
+    ),
+    fault: list[FaultType] = typer.Option(  # noqa: B008
+        [],
+        "--fault",
+        help="Optional fault type(s) to inject on search_logs attempt 1.",
+    ),
+    mode: Literal["replay", "live"] = typer.Option(
+        "replay",
+        "--mode",
+        help="Execution mode: replay (zero-key default) or live.",
+    ),
+    enable_writes: bool = typer.Option(
+        False,
+        "--enable-writes",
+        help="Enable HITL-gated write proposal interrupt (still requires approve).",
+    ),
+    offline_embed: bool = typer.Option(
+        False,
+        "--offline-embed/--no-offline-embed",
+        help="Use deterministic offline HashNgramEmbedder instead of FastEmbedder.",
+    ),
+    thread_id: str | None = typer.Option(
+        None,
+        "--thread-id",
+        help="Optional explicit LangGraph thread ID.",
+    ),
+) -> None:
+    """Run an end-to-end incident triage investigation."""
+    settings = load_settings().model_copy(update={"mode": mode})
+    if offline_embed:
+        settings = settings.model_copy(update={"embedder_backend": "hash"})
+
+    inc = IncidentInput.model_validate_json(incident.read_text(encoding="utf-8"))
+    rules = [
+        FaultRule(tool="search_logs", fault_type=ft, trigger_attempts=[1])
+        for ft in fault
+    ]
+    fault_profile = FaultProfile(rules=rules)
+
+    embedder = build_embedder(settings)
+    with (
+        AuditRepository(settings.sqlite_path) as audit_repo,
+        SQLiteRunbookStore(settings.sqlite_path, embedder) as store,
+        TriageRunner(
+            settings=settings,
+            runbook_store=store,
+            audit_repo=audit_repo,
+        ) as runner,
+    ):
+        if store.count_chunks() == 0 and settings.runbooks_dir.is_dir():
+            store.ingest_directory(settings.runbooks_dir)
+        result = runner.start_triage(
+            inc,
+            thread_id=thread_id,
+            fault_profile=fault_profile,
+            enable_writes=enable_writes,
+            mode=mode,
+        )
+
+    typer.echo(f"thread_id={result.thread_id} incident_id={result.incident_id}")
+    typer.echo(f"status={result.status} interrupted={result.interrupted}")
+    if result.diagnosis is not None:
+        typer.echo(f"summary: {result.diagnosis.root_cause_summary}")
+        typer.echo(
+            f"claims={len(result.diagnosis.claims)} "
+            f"missing_data={len(result.diagnosis.missing_data)} "
+            f"stale_runbooks={len(result.stale_runbooks)}"
+        )
+    if result.interrupted and result.pending_action is not None:
+        pa = result.pending_action
+        typer.echo(
+            f"HITL approval required: tool={pa.tool_name} service={pa.service} "
+            f"blast_radius={pa.blast_radius.value} key={pa.idempotency_key[:16]}..."
+        )
+        typer.echo(
+            f"Resume with: runbookpilot approve --thread-id {result.thread_id} "
+            "--decision approve|reject --reason \"...\""
+        )
+
+
+@app.command()
+def approve(
+    thread_id: str = typer.Option(
+        ...,
+        "--thread-id",
+        help="Interrupted LangGraph thread ID to resume.",
+    ),
+    decision: Literal["approve", "reject"] = typer.Option(
+        ...,
+        "--decision",
+        help="Human decision: approve or reject.",
+    ),
+    approver: str = typer.Option(
+        "oncall-sre",
+        "--approver",
+        help="Approver identifier (emails/tokens are redacted before checkpointing).",
+    ),
+    reason: str = typer.Option(
+        "",
+        "--reason",
+        help="Optional approval/rejection/override reason.",
+    ),
+    override_blueprint: bool = typer.Option(
+        False,
+        "--override-blueprint",
+        help="Explicitly override Org Blueprint freeze/protection (requires --reason).",
+    ),
+    offline_embed: bool = typer.Option(
+        False,
+        "--offline-embed",
+        help="Use deterministic offline HashNgramEmbedder.",
+    ),
+) -> None:
+    """Resume an interrupted HITL triage checkpoint with a validated decision."""
+    settings = load_settings()
+    if offline_embed:
+        settings = settings.model_copy(update={"embedder_backend": "hash"})
+
+    approval = ApprovalDecision(
+        approved=(decision == "approve"),
+        approver=approver,
+        reason=reason,
+        override_blueprint=override_blueprint,
+    )
+    embedder = build_embedder(settings)
+    with (
+        AuditRepository(settings.sqlite_path) as audit_repo,
+        SQLiteRunbookStore(settings.sqlite_path, embedder) as store,
+        TriageRunner(
+            settings=settings,
+            runbook_store=store,
+            audit_repo=audit_repo,
+        ) as runner,
+    ):
+        try:
+            result = runner.resume_triage(thread_id, approval)
+        except KeyError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+
+    receipt_status = (
+        result.execution_receipt.status if result.execution_receipt is not None else "none"
+    )
+    typer.echo(f"thread_id={result.thread_id} status={result.status} receipt={receipt_status}")
+
+
+@app.command()
+def serve(
+    host: str | None = typer.Option(
+        None,
+        "--host",
+        help="Bind host (defaults to Settings.bind_host = 127.0.0.1).",
+    ),
+    port: int | None = typer.Option(
+        None,
+        "--port",
+        min=1,
+        max=65535,
+        help="HTTP port (defaults to Settings.api_port = 8080).",
+    ),
+    offline_embed: bool = typer.Option(
+        False,
+        "--offline-embed/--no-offline-embed",
+        help="Use deterministic offline HashNgramEmbedder instead of FastEmbedder.",
+    ),
+) -> None:
+    """Run the FastAPI REST/SSE server with mounted stateless Streamable HTTP /mcp."""
+    import uvicorn
+
+    from runbook_pilot.api import create_app
+
+    settings = load_settings()
+    bind_host = host if host is not None else settings.bind_host
+    bind_port = port if port is not None else settings.api_port
+    api_app = create_app(settings=settings, offline_embed=offline_embed or None)
+    uvicorn.run(api_app, host=bind_host, port=bind_port)
 
 
 @app.command()

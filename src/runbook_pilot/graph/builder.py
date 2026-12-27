@@ -491,8 +491,10 @@ class TriageRunner:
             hitl_payload=payload,
         )
 
-    def get_state(self, thread_id: str) -> dict[str, Any] | None:
-        """Fetch the latest checkpointed state dictionary for ``thread_id``."""
+    def get_snapshot_info(
+        self, thread_id: str
+    ) -> tuple[dict[str, Any], bool, dict[str, Any] | None] | None:
+        """Return ``(values, interrupted, hitl_payload)`` for a persisted checkpoint."""
         probe_deps = self._build_deps(
             incident_id="probe",
             thread_id=thread_id,
@@ -505,4 +507,19 @@ class TriageRunner:
             snapshot = compiled.get_state({"configurable": {"thread_id": thread_id}})
         if not snapshot or not snapshot.values:
             return None
-        return dict(snapshot.values)
+        values = dict(snapshot.values)
+        interrupts = tuple(getattr(snapshot, "interrupts", ()) or ())
+        interrupted = len(interrupts) > 0
+        hitl_payload: dict[str, Any] | None = None
+        if interrupts:
+            first_val = getattr(interrupts[0], "value", interrupts[0])
+            if isinstance(first_val, Mapping):
+                hitl_payload = dict(first_val)
+        elif isinstance(values.get("hitl_payload"), Mapping):
+            hitl_payload = dict(values["hitl_payload"])
+        return values, interrupted, hitl_payload
+
+    def get_state(self, thread_id: str) -> dict[str, Any] | None:
+        """Fetch the latest checkpointed state dictionary for ``thread_id``."""
+        info = self.get_snapshot_info(thread_id)
+        return info[0] if info is not None else None
