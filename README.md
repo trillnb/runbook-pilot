@@ -4,6 +4,14 @@
 
 [Русская версия (README.ru.md)](README.ru.md) · [Technical Spec (TZ.md)](docs/TZ.md) · [Benchmarks](docs/BENCHMARK_RESULTS.md) · [Roadmap (PLAN.md)](docs/PLAN.md) · [License: MIT](LICENSE)
 
+<p align="center">
+  <a href="docs/media/runbookpilot-demo.mp4">
+    <img src="docs/media/runbookpilot-demo.gif" alt="RunbookPilot 15-second demo: pre-LLM HMAC redaction, correlated logs, verified citations, HITL approval gate, idempotent receipt, and 22/22 zero-key CI evals" width="800">
+  </a>
+  <br>
+  <sub><a href="docs/media/runbookpilot-demo.mp4">Watch 1080p60 MP4 with sound (15s · 2.1 MB)</a></sub>
+</p>
+
 ---
 
 ## Why RunbookPilot?

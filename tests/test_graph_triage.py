@@ -95,6 +95,9 @@ def test_end_to_end_en_and_ru_triage_grounded_with_zero_pii_in_sqlite(tmp_path: 
         assert res_en.diagnosis.status == DiagnosisStatus.DIAGNOSED
         assert res_en.diagnosis.claims
         assert res_en.diagnosis.invalid_citations_stripped == []
+        # Telemetry-layer redactions from MCP tools must also surface in redaction_summary.
+        assert res_en.redaction_summary.applied is True
+        assert res_en.redaction_summary.total_redacted >= 1
         for claim in res_en.diagnosis.claims:
             assert claim.verified is True
             assert claim.evidence_refs

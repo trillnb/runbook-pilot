@@ -4,6 +4,14 @@
 
 [English version (README.md)](README.md) · [ТЗ (TZ.md)](docs/TZ.md) · [Бенчмарки](docs/BENCHMARK_RESULTS.md) · [План фаз (PLAN.md)](docs/PLAN.md) · [Лицензия: MIT](LICENSE)
 
+<p align="center">
+  <a href="docs/media/runbookpilot-demo.mp4">
+    <img src="docs/media/runbookpilot-demo.gif" alt="Демо RunbookPilot (15 сек): pre-LLM HMAC-редакция, корреляция логов, верифицированные цитаты, HITL-подтверждение, идемпотентный чек и 22/22 zero-key CI evals" width="800">
+  </a>
+  <br>
+  <sub><a href="docs/media/runbookpilot-demo.mp4">Смотреть 1080p60 MP4 со звуком (15 сек · 2.1 MB)</a></sub>
+</p>
+
 ---
 
 ## Зачем нужен RunbookPilot?

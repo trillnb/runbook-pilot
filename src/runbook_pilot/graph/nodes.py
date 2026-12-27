@@ -99,6 +99,35 @@ def _bump_budget(state: TriageState, *, add_tokens: int = 0, add_cost: float = 0
     return budget
 
 
+def _merge_redaction_summary(
+    current: Mapping[str, Any],
+    delta: Any,
+) -> tuple[dict[str, Any], bool]:
+    """Merge an MCP ToolEnvelope ``RedactionSummary`` into graph ``redaction_summary``."""
+    entities: dict[str, int] = {
+        str(k): int(v) for k, v in dict(current.get("entities", {})).items()
+    }
+    applied = bool(current.get("applied", False))
+    ruleset_version = str(current.get("ruleset_version", "1.0"))
+    changed = False
+    delta_entities = getattr(delta, "entities", {}) or {}
+    if getattr(delta, "applied", False) and delta_entities:
+        for key, count in delta_entities.items():
+            if int(count) > 0:
+                entities[str(key)] = entities.get(str(key), 0) + int(count)
+                changed = True
+        if changed:
+            applied = True
+    return (
+        {
+            "applied": applied,
+            "ruleset_version": ruleset_version,
+            "entities": entities,
+        },
+        changed,
+    )
+
+
 def _append_audit(
     deps: GraphDeps,
     state: TriageState,
@@ -407,6 +436,8 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
         tool_log = list(state.get("tool_call_log", []))
         fault_events = list(state.get("fault_events", []))
         events = list(state.get("node_events", []))
+        redaction_summary: dict[str, Any] = dict(state.get("redaction_summary", {}))
+        redaction_changed = False
 
         recent_deploys: list[dict[str, Any]] = []
         spike_detected = False
@@ -439,6 +470,8 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
             recent_deploys = list(dep_env.data.get("deployments", []))
         dep_ev = _extract_evidence_from_envelope("get_recent_deployments", dep_args, dep_env)
         evidence.update(dep_ev)
+        redaction_summary, ch = _merge_redaction_summary(redaction_summary, dep_env.redaction)
+        redaction_changed = redaction_changed or ch
 
         # Precheck 2: baseline 5xx metric check (zero LLM tokens)
         metric_args: dict[str, Any] = {
@@ -474,6 +507,8 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
             spike_detected = bool(met_env.data.get("anomaly_detected", False))
         met_ev = _extract_evidence_from_envelope("query_metrics", metric_args, met_env)
         evidence.update(met_ev)
+        redaction_summary, ch = _merge_redaction_summary(redaction_summary, met_env.redaction)
+        redaction_changed = redaction_changed or ch
 
         precheck_facts = {
             "error_codes": error_codes,
@@ -502,6 +537,15 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
                     payload=fe,
                 )
             )
+        if redaction_changed:
+            events.append(
+                make_node_event(
+                    {**state, "node_events": events},
+                    "redaction_applied",
+                    node="deterministic_precheck",
+                    payload={"summary": redaction_summary},
+                )
+            )
         events.append(
             make_node_event(
                 {**state, "node_events": events},
@@ -516,6 +560,7 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
         return {
             "budget": budget.model_dump(mode="json"),
             "precheck_facts": precheck_facts,
+            "redaction_summary": redaction_summary,
             "collected_evidence": evidence,
             "missing_data": missing_data,
             "tool_call_log": tool_log,
@@ -713,6 +758,8 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
         tool_log = list(state.get("tool_call_log", []))
         fault_events = list(state.get("fault_events", []))
         events = list(state.get("node_events", []))
+        redaction_summary: dict[str, Any] = dict(state.get("redaction_summary", {}))
+        redaction_changed = False
         precheck = state.get("precheck_facts", {})
         ref_utc = deps.telemetry.fixtures.reference_utc
 
@@ -799,7 +846,18 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
                 if ref_id not in evidence:
                     new_evidence_items.append(item)
                 evidence[ref_id] = item
+            redaction_summary, ch = _merge_redaction_summary(redaction_summary, env.redaction)
+            redaction_changed = redaction_changed or ch
 
+        if redaction_changed:
+            events.append(
+                make_node_event(
+                    {**state, "node_events": events},
+                    "redaction_applied",
+                    node="execute_mcp_reads",
+                    payload={"summary": redaction_summary},
+                )
+            )
         if new_evidence_items:
             events.append(
                 make_node_event(
@@ -824,6 +882,7 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
         )
         return {
             "budget": budget.model_dump(mode="json"),
+            "redaction_summary": redaction_summary,
             "collected_evidence": evidence,
             "missing_data": missing_data,
             "tool_call_log": tool_log,
@@ -1347,6 +1406,16 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
         if state.get("final_status") == "blocked":
             final_status = "blocked"
 
+        receipt_raw = state.get("execution_receipt") or {}
+        receipt_health = str(receipt_raw.get("post_check_health", "skipped"))
+        fixture_health = str(post_check.get("health", "unknown"))
+        if receipt_health != "skipped" and receipt_health != fixture_health:
+            post_check_summary = (
+                f"post_check_health={receipt_health} (telemetry_fixture={fixture_health})"
+            )
+        else:
+            post_check_summary = f"post_check_health={fixture_health}"
+
         events = list(state.get("node_events", []))
         events.append(
             make_node_event(
@@ -1355,7 +1424,7 @@ def build_nodes(deps: GraphDeps) -> dict[str, Callable[[TriageState], dict[str, 
                 node="post_check_and_audit",
                 payload={
                     "budget": budget.model_dump(mode="json"),
-                    "summary": f"post_check_health={post_check.get('health', 'unknown')}",
+                    "summary": post_check_summary,
                 },
             )
         )
