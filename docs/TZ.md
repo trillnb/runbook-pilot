@@ -4,7 +4,7 @@
 > **Дата:** 27 декабря 2026 г.  
 > **Лицензия:** MIT  
 > **Автор / репозиторий:** `trillnb` (Михаил Макаров)  
-> **Базовые источники:** [CONTEXT_HANDOFF.md](../CONTEXT_HANDOFF.md), [COMPETITOR_RESEARCH.md](COMPETITOR_RESEARCH.md), [PLAN.md](PLAN.md)
+> **Базовые источники:** [COMPETITOR_RESEARCH.md](COMPETITOR_RESEARCH.md), [PLAN.md](PLAN.md)
 
 ---
 

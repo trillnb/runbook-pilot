@@ -30,6 +30,9 @@ web/node_modules/
 web/dist/
 web/.vite/
 
+# Private local notes (never commit)
+CONTEXT_HANDOFF.md
+
 # OS / IDE
 .DS_Store
 Thumbs.db

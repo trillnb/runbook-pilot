@@ -447,8 +447,16 @@ def test_api_cross_restart_preserves_interrupted_hitl_and_sse_stream(tmp_path: P
 
 
 def test_cli_exposes_no_offline_embed_toggle() -> None:
+    import re
+
+    ansi_re = re.compile(r"\x1b\[[0-9;]*m")
     for subcmd in ("ingest", "eval", "triage", "serve"):
-        help_res = _runner.invoke(cli_app, [subcmd, "--help"], env={"COLUMNS": "160"})
+        help_res = _runner.invoke(
+            cli_app,
+            [subcmd, "--help"],
+            env={"COLUMNS": "160", "NO_COLOR": "1", "TERM": "dumb"},
+        )
         assert help_res.exit_code == 0, help_res.output
-        assert "--offline-embed" in help_res.output
-        assert "--no-offline-embed" in help_res.output
+        plain = ansi_re.sub("", help_res.output)
+        assert "--offline-embed" in plain
+        assert "--no-offline-embed" in plain
