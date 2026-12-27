@@ -447,16 +447,15 @@ def test_api_cross_restart_preserves_interrupted_hitl_and_sse_stream(tmp_path: P
 
 
 def test_cli_exposes_no_offline_embed_toggle() -> None:
-    import re
+    import typer.main
 
-    ansi_re = re.compile(r"\x1b\[[0-9;]*m")
+    click_group = typer.main.get_command(cli_app)
+    commands = getattr(click_group, "commands", {})
     for subcmd in ("ingest", "eval", "triage", "serve"):
-        help_res = _runner.invoke(
-            cli_app,
-            [subcmd, "--help"],
-            env={"COLUMNS": "160", "NO_COLOR": "1", "TERM": "dumb"},
-        )
-        assert help_res.exit_code == 0, help_res.output
-        plain = ansi_re.sub("", help_res.output)
-        assert "--offline-embed" in plain
-        assert "--no-offline-embed" in plain
+        cmd = commands[subcmd]
+        all_opts: set[str] = set()
+        for param in getattr(cmd, "params", ()):
+            all_opts.update(getattr(param, "opts", ()))
+            all_opts.update(getattr(param, "secondary_opts", ()))
+        assert "--offline-embed" in all_opts, f"{subcmd}: {all_opts}"
+        assert "--no-offline-embed" in all_opts, f"{subcmd}: {all_opts}"
