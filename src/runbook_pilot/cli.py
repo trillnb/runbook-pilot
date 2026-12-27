@@ -96,6 +96,59 @@ def lint_runbooks_cmd(
         raise typer.Exit(code=1)
 
 
+@app.command("eval")
+def eval_cmd(
+    mode: Literal["replay", "live", "matrix"] = typer.Option(
+        "replay",
+        "--mode",
+        help="Evaluation mode: replay (zero-key CI), live, or matrix (Models vs Harnesses).",
+    ),
+    dataset: Path = typer.Option(  # noqa: B008
+        Path("evals/datasets/golden_v1.yaml"),
+        "--dataset",
+        help="Path to golden YAML eval dataset.",
+    ),
+    thresholds: Path = typer.Option(  # noqa: B008
+        Path("evals/thresholds.yaml"),
+        "--thresholds",
+        help="Path to Go/No-Go gate thresholds YAML.",
+    ),
+    output: Path = typer.Option(  # noqa: B008
+        Path("artifacts/eval_report.json"),
+        "--output",
+        help="Destination path for eval_report.json.",
+    ),
+    markdown: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--markdown",
+        help="Optional destination path for Markdown summary table.",
+    ),
+    offline_embed: bool = typer.Option(
+        False,
+        "--offline-embed",
+        help="Use deterministic offline HashNgramEmbedder instead of FastEmbedder.",
+    ),
+) -> None:
+    """Run the CI Eval Harness and exit 1 if any Go/No-Go hard gate fails."""
+    from runbook_pilot.evals.runner import run_eval
+
+    settings = load_settings()
+    use_offline = offline_embed or settings.embedder_backend == "hash"
+    report, exit_code = run_eval(
+        mode=mode,
+        dataset_path=dataset,
+        thresholds_path=thresholds,
+        runbooks_dir=settings.runbooks_dir,
+        policies_path=settings.policies_path,
+        output_path=output,
+        markdown_path=markdown,
+        offline_embed=use_offline,
+    )
+    typer.echo(report.summary_markdown)
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
+
+
 @app.command()
 def mcp(
     transport: Literal["stdio", "http"] = typer.Option(

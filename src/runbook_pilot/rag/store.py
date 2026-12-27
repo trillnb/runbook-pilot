@@ -21,6 +21,16 @@ RRF_K = 60
 STALE_DECAY_MULTIPLIER = 0.70
 
 _FTS_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_FTS_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "from", "via", "into", "that", "this",
+        "are", "was", "were", "has", "have", "not", "but", "to", "of", "in",
+        "on", "at", "by", "is", "an", "as", "be", "or",
+        "\u0432", "\u043d\u0430", "\u043f\u043e", "\u0438", "\u0441",
+        "\u0438\u0437", "\u043e\u0442", "\u0434\u043b\u044f", "\u043a",
+        "\u043f\u0440\u0438", "\u0447\u0442\u043e", "\u043a\u0430\u043a",
+    }
+)
 _SourceType = Literal["runbook", "approved_postmortem"]
 
 
@@ -73,13 +83,15 @@ def _build_fts5_query(query: str) -> str:
     tokens = _FTS_TOKEN_RE.findall(query)
     if not tokens:
         return ""
+    filtered = [tok for tok in tokens if tok.lower() not in _FTS_STOPWORDS]
+    active_tokens = filtered if filtered else tokens
     seen: dict[str, None] = {}
-    for token in tokens:
+    for token in active_tokens:
         key = token.lower()
         seen.setdefault(key, None)
         if "_" in token:
             for part in token.split("_"):
-                if part:
+                if part and part.lower() not in _FTS_STOPWORDS:
                     seen.setdefault(part.lower(), None)
     return " OR ".join(_escape_fts5_term(tok) for tok in seen)
 

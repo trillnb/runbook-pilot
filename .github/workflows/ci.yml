@@ -42,7 +42,7 @@ jobs:
         run: uv sync --extra dev
 
       - name: Ruff lint
-        run: uv run ruff check src tests
+        run: uv run ruff check src tests evals
 
       - name: Mypy strict typecheck
         run: uv run mypy src
@@ -50,6 +50,5 @@ jobs:
       - name: Pytest suite
         run: uv run pytest
 
-      # Phase 5 will activate the Go/No-Go eval gate command below:
-      # - name: Zero-Key CI Eval Harness (Go/No-Go)
-      #   run: uv run runbookpilot eval --mode replay --output artifacts/eval_report.json
+      - name: Zero-Key CI Eval Harness (Go/No-Go)
+        run: uv run runbookpilot eval --mode replay --offline-embed --output artifacts/eval_report.json

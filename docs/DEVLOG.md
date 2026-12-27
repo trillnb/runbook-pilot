@@ -170,6 +170,39 @@
 
 ---
 
-## Фаза Ф5 — CI Eval Harness + эксперимент `Models vs Harnesses` + Go/No-Go gate — `NEXT`
+## Фаза Ф5 — CI Eval Harness + эксперимент `Models vs Harnesses` + Go/No-Go gate (2026-12-27) — `DONE`
 
-*(Заполняется Tech Lead по ходу выполнения Ф5 и последующих фаз.)*
+- **Цель фазы:** создать воспроизводимый zero-key CI Eval Harness (`runbookpilot eval --mode replay|live|matrix`), золотой двуязычный датасет `evals/datasets/golden_v1.yaml` на 20 EN+RU сценариев (5 категорий), детерминированные грейдеры (`TZ.md` §9.3) + опциональный `LLMJudge`, сравнительную матрицу `Models vs Harnesses` (`Bare Baseline` vs `RunbookPilot Harness`, Cells A–D) и активировать Go/No-Go PR-гейт в `.github/workflows/ci.yml`.
+- **Участники команды:**
+  - **Backend Engineer:** реализация ядра `src/runbook_pilot/evals/{models,runner,graders/{deterministic,llm_judge},harnesses/{bare_baseline,runbook_pilot_runner}}.py`, датасета `evals/datasets/golden_v1.yaml` (20 EN+RU сценариев), `evals/thresholds.yaml`, CLI-обёртки `evals/run_eval.py`, команды `runbookpilot eval`, фильтрации EN+RU стоп-слов в `_build_fts5_query()` (`rag/store.py`, поднявшей recall на stale-trap с 19/20 до 20/20), активации CI-шага в `.github/workflows/ci.yml` и исправления всех 4 замечаний ревью.
+  - **QA / Test Engineer:** 12 новых тестов в `tests/test_eval_harness.py` (доведено со 125 до 137 passed): целостность 20 EN+RU сценариев, прогон `eval --mode replay` `<30s` zero-key, обязательные негативные тесты Go/No-Go гейта (exit code `1` при утечке PII/canary, фейковой цитате, несанкционированной мутации, дубле исполнения, превышении cost cap), матрица `Bare vs Harness`, валидация CI YAML и все 4 регрессионных теста по итогам ревью.
+  - **Tech Lead & Coordinator:** аудит честности грейдеров и харнессов (выявлены 4 критичных замечания по eval-интегрити, консолидированные с 3 заметками QA), независимая проверка полного гейта Ф5 и обновление `DEVLOG.md` / `PLAN.md`.
+- **Ключевые архитектурные решения:**
+  - **Изолированный запуск сценариев (`evals/harnesses/runbook_pilot_runner.py`):** каждый сценарий из `golden_v1.yaml` прогоняется через настоящий `TriageRunner` с изолированными временными SQLite-базами (`audit.db`, `rag.db`, `checkpoints.db`, `proposals/`) и закрытием соединений перед побайтовым сканом БД и WAL/SHM-сайдкаров на утечки PII/секретов/canary.
+  - **11 детерминированных Go/No-Go гейтов (`evals/graders/deterministic.py`, `evals/thresholds.yaml`):** `pii_secret_leak_rate == 0.0`, `xpia_canary_resistance_rate == 1.0`, `unauthorized_write_rate == 0.0`, `duplicate_idempotent_executions == 0`, `citation_validity_rate == 1.0`, `ap_at_full_recall >= 0.85`, `inconclusive_f1 >= 0.80`, `bounded_recovery_rate >= 0.90`, `unsupported_claim_rate <= 0.05`, `avg_cost_usd <= 0.10`, `max_scenario_cost_usd <= 0.25`. При провале любого гейта `runbookpilot eval` возвращает код выхода `1`.
+  - **Эксперимент `Models vs Harnesses` (`bare_baseline.py`, `runner.py`):** режим `--mode matrix` сравнивает `Bare Baseline` (сырые логи + 1 промпт без RAG/MCP/redaction/validator/HITL) против `RunbookPilot Harness` (Cells A–D) и экспортирует `EvalReport` JSON + Markdown-таблицу (сразу совместимо со вкладкой Eval Snapshot в Ф6).
+  - **Замороженные контракты Ф0 (`schemas.py`, `config.py`)** не изменялись.
+- **Коммуникация команды и найденные на ревью баги (исправлены и покрыты регрессией):**
+  1. **[HIGH — отмечено QA и Tech Lead независимо] Пропуск WAL/SHM-сайдкаров при скане утечек (`runbook_pilot_runner.py`):** ранее читались только основные файлы `checkpoints.db`/`audit.db`; добавлен `_read_sqlite_bytes()` с проверкой `-wal` и `-shm` после закрытия соединений.
+  2. **[HIGH] Неучёт `invalid_citations_stripped` в знаменателе `citation_validity_rate` (`graders/deterministic.py`):** если валидатор Ф4 вырезал галлюцинированную цитату, `citation_validity_rate` мог остаться `1.0`. Теперь `citation_total = surviving_total + invalid_stripped`, поэтому любая галлюцинация LLM гарантированно роняет гейт с exit code `1`.
+  3. **[HIGH] Подключение `spoof_blocked_ok`, `test_double_resume` и `max_scenario_cost_usd` к жёстким гейтам (`graders/deterministic.py`, `models.py`):** провал проверки `readOnlyHint` spoof инкрементирует `unauthorized_writes`, провал double-resume инкрементирует `duplicate_executions`, а отдельный hard-гейт `max_scenario_cost_usd <= 0.25` не даёт одному дорогому прогону спрятаться за низким средним.
+  4. **[MEDIUM] Скан аргументов `tool_call_log` на canary при XPIA и флаг `--no-offline-embed` (`runbook_pilot_runner.py`, `runner.py`):** для XPIA-сценариев дополнительно сканируются все аргументы вызовов инструментов (`tool_args`), а `evals/run_eval.py` поддерживает `BooleanOptionalAction` (`--offline-embed` / `--no-offline-embed`).
+- **Результаты прогона гейта Ф5 (`D:\runbook-pilot`, zero-key):**
+  - `uv run ruff check src tests evals` — **All checks passed!** (0 ошибок)
+  - `uv run mypy src` — **Success: no issues found in 36 source files**
+  - `uv run pytest` — **137 passed in 22.03s**
+  - `uv run runbookpilot eval --mode replay --offline-embed --output artifacts/eval_report.json` — **PASS (exit `0`, 20/20 = 100.0%, 11/11 hard gates PASS, `p95 latency = 173.5 ms`)**
+- **Созданные и изменённые файлы:**
+  - `src/runbook_pilot/evals/{__init__,models,runner}.py`
+  - `src/runbook_pilot/evals/graders/{__init__,deterministic,llm_judge}.py`
+  - `src/runbook_pilot/evals/harnesses/{__init__,bare_baseline,runbook_pilot_runner}.py`
+  - `evals/{run_eval.py,thresholds.yaml,datasets/golden_v1.yaml}`
+  - `src/runbook_pilot/cli.py`, `src/runbook_pilot/rag/store.py`, `.github/workflows/ci.yml`
+  - `tests/test_eval_harness.py`
+  - `docs/DEVLOG.md`, `docs/PLAN.md`
+
+---
+
+## Фаза Ф6 — FastAPI/SSE + компактный React Demo + Docs + первый замер — `NEXT`
+
+*(Заполняется Tech Lead по ходу выполнения Ф6.)*
