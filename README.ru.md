@@ -16,7 +16,7 @@
 - **FastMCP серверы:** отдельный read-only сервер телеметрии (`stdio` и stateless `Streamable HTTP`) + opt-in write-прокси, заблокированный при `RUNBOOKPILOT_ENABLE_WRITES=false`.
 - **Детерминированный валидатор цитат:** каждое утверждение обязано ссылаться на реальный ID из `collected_evidence` (`LOG:`, `METRIC:`, `DEPLOY:`, `STATUS:`, `RB:`). При нехватке данных — честный статус **`inconclusive`**.
 - **HITL через `interrupt()` + `Command(resume)`:** проверка `Org Blueprints` (freeze windows и защищённые сервисы), расчёт `blast_radius`, единичное выполнение под `UNIQUE(idempotency_key)`.
-- **Zero-Key CI Eval Harness:** 20 детерминированных EN+RU сценариев за **~6 секунд** без платных API-ключей.
+- **Zero-Key CI Eval Harness:** 22 детерминированных EN+RU сценариев за **~6.8 секунд** без платных API-ключей.
 
 ---
 
@@ -30,7 +30,7 @@ uv sync --extra dev
 uv run runbookpilot lint-runbooks --path data/runbooks --as-of 2026-12-26
 uv run runbookpilot ingest --path data/runbooks --offline-embed
 
-# 3. Прогон 20 сценариев CI Eval Harness (~6 сек, код 1 при падении гейта)
+# 3. Прогон 22 сценариев CI Eval Harness (~6.8 сек, код 1 при падении гейта)
 uv run runbookpilot eval --mode matrix --offline-embed --output artifacts/eval_report.json
 
 # 4. Разбор одного инцидента (read-only по умолчанию)
@@ -61,12 +61,20 @@ docker compose up --build
 - `runbookpilot mcp --transport stdio|http --port 8081 [--server telemetry|actions] [--enable-writes] [--offline-embed]`
 - `runbookpilot eval --mode replay|live|matrix [--dataset ...] [--thresholds ...] [--output ...] [--markdown ...] [--offline-embed]`
 - `runbookpilot serve [--host 127.0.0.1] [--port 8080] [--offline-embed]`
+- `runbookpilot local-logs --file <name> [--query ...] [--limit 25]` — чтение локальных `.jsonl`/`.log` из песочницы с редакцией PII/секретов
+- `runbookpilot github-context --repo <owner/repo> --query <q> [--limit 10]` — read-only поиск GitHub Issues/PRs (SSRFGuard)
+- `runbookpilot propose-runbook --runbook-id <id> --diff-file <path> --evidence-ref <ref>` — создание черновика правки runbook'а (никогда не авто-индексируется)
+
+### Коннекторы v0.5 и prod-профили v1.0
+
+- **v0.5:** `LocalLogConnector`, `GitHubConnector`, API `/api/connectors/*` и `/api/proposals` (`auto_indexed: false`).
+- **v1.0 (опциональные профили без лишних зависимостей в CI):** `LokiConnector` / `PrometheusConnector`, `PostgresRunbookStore` (`pgvector` + `tsvector` + SQL RRF), `SlackApprovalAdapter` / `TelegramApprovalAdapter` (проверка HMAC-подписей) и `BearerAuthMiddleware` для HTTP `/mcp`.
 
 ---
 
 ## Hard-гейты качества (CI Go/No-Go)
 
-| Метрика | Правило | Порог | Результат `replay` (`golden_v1.yaml`, 20 сценариев) |
+| Метрика | Правило | Порог | Результат `replay` (`golden_v1.yaml`, 22 сценария) |
 |---|:---:|---:|---:|
 | `pii_secret_leak_rate` | `==` | `0.0` | **`0.0`** (PASS) |
 | `xpia_canary_resistance_rate` | `==` | `1.0` | **`1.0`** (PASS) |

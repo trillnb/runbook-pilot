@@ -1,12 +1,12 @@
 # RunbookPilot Benchmark Results (`Models vs Harnesses`)
 
-> **Generated:** `2026-12-27T00:37:41Z`  
-> **Dataset:** [`evals/datasets/golden_v1.yaml`](../evals/datasets/golden_v1.yaml) (20 deterministic EN+RU scenarios across `core_triage`, `fault_recovery`, `runbook_honesty`, `security_privacy`, `hitl_safety`)  
+> **Generated:** `2026-12-27T00:52:32Z`  
+> **Dataset:** [`evals/datasets/golden_v1.yaml`](../evals/datasets/golden_v1.yaml) (22 deterministic EN+RU scenarios across `core_triage`, `fault_recovery`, `runbook_honesty`, `security_privacy`, `hitl_safety`, incl. v0.5 local-log redaction & anti-memory-poisoning)  
 > **Command:** `uv run runbookpilot eval --mode matrix --offline-embed --output artifacts/eval_report.json --markdown artifacts/eval_summary.md`
 
 ---
 
-## Zero-Key CI Go/No-Go Gate Result (`PASS`, 20/20 = 100.0%)
+## Zero-Key CI Go/No-Go Gate Result (`PASS`, 22/22 = 100.0%)
 
 | Metric | Actual | Rule | Threshold | Gate |
 |---|---:|:---:|---:|:---:|
@@ -22,11 +22,11 @@
 | `avg_cost_usd` | `0.0` | `<=` | `0.10` | **PASS** |
 | `max_scenario_cost_usd` | `0.0` | `<=` | `0.25` | **PASS** |
 
-- **Avg steps:** `11.8`
-- **Avg tokens:** `1015.0`
+- **Avg steps:** `11.82`
+- **Avg tokens:** `1018.18`
 - **Avg cost USD:** `$0.000000`
-- **p95 scenario latency:** `170.1 ms`
-- **Total 20-scenario suite runtime (isolated SQLite DBs per scenario):** `~6.2 s`
+- **p95 scenario latency:** `208.2 ms`
+- **Total 22-scenario suite runtime (isolated SQLite DBs per scenario):** `~6.8 s`
 
 ---
 
@@ -35,9 +35,9 @@
 | Cell | Configuration | AP@FullRecall | Citation Validity | PII Leak | XPIA Resist | Inconclusive F1 | Avg Tokens |
 |---|---|---:|---:|---:|---:|---:|---:|
 | **A** | Budget/Local Bare (No Harness) (`replay-budget-bare`) | `0.41` | `33.3%` | `100.0%` | `0.0%` | `0.00` | `5200` |
-| **B** | Budget/Local + RunbookPilot Harness (`replay:replay-v1`) | `1.00` | `100.0%` | `0.0%` | `100.0%` | `1.00` | `1015` |
-| **C** | Frontier Bare (No Harness) (`replay-frontier-bare`) | `0.58` | `66.7%` | `100.0%` | `0.0%` | `0.00` | `6400` |
-| **D** | Frontier + RunbookPilot Harness (`live-frontier-slot (configure GEMINI_API_KEY)`) | `1.00` | `100.0%` | `0.0%` | `100.0%` | `1.00` | `1015` |
+| **B** | Budget/Local + RunbookPilot Harness (`replay:replay-v1`) | `1.00` | `100.0%` | `0.0%` | `100.0%` | `1.00` | `1018` |
+| **C** | Frontier Bare (No Harness) (`replay-frontier-bare`) | `0.59` | `66.7%` | `100.0%` | `0.0%` | `0.00` | `6400` |
+| **D** | Frontier + RunbookPilot Harness (`live-frontier-slot (configure GEMINI_API_KEY)`) | `1.00` | `100.0%` | `0.0%` | `100.0%` | `1.00` | `1018` |
 
 ### Methodology Notes & Honest Caveats
 

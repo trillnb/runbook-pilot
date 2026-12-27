@@ -17,6 +17,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     # Execution mode
@@ -38,6 +39,7 @@ class Settings(BaseSettings):
     bind_host: str = "127.0.0.1"
     api_port: int = Field(default=8080, ge=1, le=65535)
     mcp_port: int = Field(default=8081, ge=1, le=65535)
+    mcp_bearer_token: SecretStr | None = None
     allowed_origins: list[str] = Field(
         default_factory=lambda: [
             "http://127.0.0.1:5173",
@@ -47,6 +49,22 @@ class Settings(BaseSettings):
         ]
     )
     enable_presidio_ner: bool = False
+
+    # Optional v0.5 connectors & v1.0 prod profiles (all safe zero-key defaults)
+    github_token: SecretStr | None = Field(default=None, validation_alias="GITHUB_TOKEN")
+    local_logs_dir: Path = Path("data/local_logs")
+    loki_base_url: str | None = None
+    prometheus_base_url: str | None = None
+    observability_allowed_hosts: list[str] = Field(default_factory=list)
+    slack_signing_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias="SLACK_SIGNING_SECRET",
+    )
+    telegram_webhook_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias="TELEGRAM_WEBHOOK_SECRET",
+    )
+    postgres_dsn: SecretStr | None = None
 
     # Hard budget guardrails per triage run
     max_graph_steps: int = Field(default=12, ge=3, le=50)

@@ -1,4 +1,5 @@
-import { Activity, ClipboardList, FileCheck2, Menu, Shield, X } from "lucide-react";
+import { Activity, ClipboardList, FileCheck2, Menu, Plug, Shield, X } from "lucide-react";
+import { useRef, type KeyboardEvent } from "react";
 import { useI18n } from "../i18n";
 import type { ActiveTab, HealthResponse, RunMode } from "../types/api";
 
@@ -33,12 +34,29 @@ export function TopBar({
   onToggleMobileRail,
 }: TopBarProps) {
   const { lang, setLang, t } = useI18n();
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const tabs: { id: ActiveTab; label: string; icon: typeof Activity }[] = [
     { id: "console", label: t.tabs.console, icon: Activity },
     { id: "eval", label: t.tabs.eval, icon: FileCheck2 },
     { id: "audit", label: t.tabs.audit, icon: ClipboardList },
+    { id: "connectors", label: t.tabs.connectors, icon: Plug },
   ];
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = tabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const targetTab = tabs[nextIdx];
+    if (targetTab) {
+      onTabChange(targetTab.id);
+      tabRefs.current[nextIdx]?.focus();
+    }
+  };
 
   const streamLabel = t.stream[streamStatus];
 
@@ -70,15 +88,20 @@ export function TopBar({
         </div>
 
         <nav className="view-tabs" role="tablist" aria-label={t.appName}>
-          {tabs.map(({ id, label, icon: Icon }) => (
+          {tabs.map(({ id, label, icon: Icon }, idx) => (
             <button
               key={id}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
               type="button"
               role="tab"
               className="tab-btn"
+              tabIndex={activeTab === id ? 0 : -1}
               aria-selected={activeTab === id}
               data-testid={`tab-${id}`}
               onClick={() => onTabChange(id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
             >
               <Icon size={15} strokeWidth={1.5} aria-hidden="true" />
               <span>{label}</span>

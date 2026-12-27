@@ -13,19 +13,23 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from runbook_pilot import __version__
 from runbook_pilot.audit import AuditRepository
 from runbook_pilot.config import Settings, load_settings
+from runbook_pilot.connectors import GitHubConnector, LocalLogConnector
 from runbook_pilot.evals.models import EvalReport
 from runbook_pilot.evals.runner import run_eval
 from runbook_pilot.graph import TriageRunner, TriageRunResult, build_llm_provider
 from runbook_pilot.mcp_server import (
     DEFAULT_CANARY_TOKEN,
     REFERENCE_UTC,
+    ActionsRuntime,
+    MCPToolMiddleware,
     OriginCheckMiddleware,
+    TelemetryRuntime,
     create_telemetry_server,
 )
 from runbook_pilot.rag import HashNgramEmbedder, SQLiteRunbookStore, build_embedder
@@ -38,8 +42,10 @@ from runbook_pilot.schemas import (
     FaultRule,
     FaultType,
     IncidentInput,
+    ProposedAction,
     Severity,
 )
+from runbook_pilot.security import BearerAuthMiddleware, SessionRedactor, ToolPolicyRegistry
 
 
 class TriageRequest(BaseModel):
@@ -52,6 +58,19 @@ class TriageRequest(BaseModel):
     enable_writes: bool = False
     fault_profile: FaultProfile = Field(default_factory=FaultProfile)
     budget_limits: BudgetLimits | None = None
+
+
+class ProposalRequest(BaseModel):
+    """Validated body for ``POST /api/proposals`` (never mutates active RAG index)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    runbook_id: str = Field(min_length=1, max_length=128)
+    proposed_diff_md: str = Field(min_length=3, max_length=32_768)
+    evidence_refs: list[str] = Field(default_factory=list)
+    incident_id: str = Field(default="INC-MANUAL", min_length=3, max_length=64)
+    approver: str = Field(default="human-reviewer", min_length=2, max_length=128)
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class IncidentPreset(BaseModel):
@@ -385,6 +404,7 @@ def create_app(
     clock: Callable[[], datetime] | None = None,
     as_of: date | None = None,
     eval_report_path: Path = Path("artifacts/eval_report.json"),
+    github_connector: GitHubConnector | None = None,
 ) -> FastAPI:
     """Create the FastAPI REST/SSE app with mounted stateless Streamable HTTP ``/mcp``."""
     cfg = settings if settings is not None else load_settings()
@@ -411,7 +431,24 @@ def create_app(
     if runbook_store.count_chunks() == 0 and effective_cfg.runbooks_dir.is_dir():
         runbook_store.ingest_directory(effective_cfg.runbooks_dir, as_of=effective_as_of)
 
+    telemetry_runtime = TelemetryRuntime(
+        settings=effective_cfg,
+        runbook_store=runbook_store,
+        as_of=effective_as_of,
+        local_logs=LocalLogConnector(effective_cfg.local_logs_dir),
+        github=github_connector,
+        middleware=MCPToolMiddleware(
+            policy=ToolPolicyRegistry(),
+            redactor=SessionRedactor(session_id="telemetry-mcp"),
+            audit_repo=audit_repo,
+            enable_writes=False,
+            max_payload_bytes=effective_cfg.max_tool_payload_bytes,
+            max_log_lines=effective_cfg.max_log_lines_per_call,
+            tool_timeout_seconds=effective_cfg.tool_timeout_seconds,
+        ),
+    )
     telemetry_server = create_telemetry_server(
+        runtime=telemetry_runtime,
         settings=effective_cfg,
         runbook_store=runbook_store,
         audit_repo=audit_repo,
@@ -420,8 +457,18 @@ def create_app(
     # responds directly (200/403) without Starlette's 307 trailing-slash redirect.
     telemetry_server.settings.streamable_http_path = "/mcp"
     mcp_starlette = telemetry_server.streamable_http_app()
+    bearer_secret = (
+        effective_cfg.mcp_bearer_token.get_secret_value()
+        if effective_cfg.mcp_bearer_token is not None
+        else None
+    )
+    mcp_authed = BearerAuthMiddleware(
+        mcp_starlette,
+        static_token=bearer_secret,
+        protected_paths=("/mcp",),
+    )
     mcp_guarded = OriginCheckMiddleware(
-        mcp_starlette, allowed_origins=effective_cfg.allowed_origins
+        mcp_authed, allowed_origins=effective_cfg.allowed_origins
     )
 
     runner = TriageRunner(
@@ -782,6 +829,117 @@ def create_app(
                 )
                 cached_eval.append(report)
             return cached_eval[0].model_dump(mode="json")
+
+    @app.get("/api/connectors/logs")
+    def list_local_logs() -> dict[str, Any]:
+        return {"files": telemetry_runtime.local_logs.list_files()}
+
+    @app.get("/api/connectors/logs/{filename}")
+    def read_local_log(
+        filename: str,
+        query: str | None = Query(default=None),
+        limit: int = Query(default=25, ge=1, le=50),
+        cursor: str | None = Query(default=None),
+    ) -> JSONResponse:
+        env = telemetry_runtime.read_local_log_file(
+            filename=filename,
+            query=query,
+            limit=limit,
+            cursor=cursor,
+        )
+        body = env.model_dump(mode="json")
+        if not env.ok:
+            code = 404 if env.error_code == "NOT_FOUND" else 400
+            return JSONResponse(status_code=code, content=body)
+        return JSONResponse(status_code=200, content=body)
+
+    @app.get("/api/connectors/github")
+    def search_github(
+        repo: str = Query(..., min_length=3, max_length=201),
+        query: str = Query(default="", max_length=256),
+        limit: int = Query(default=10, ge=1, le=20),
+    ) -> dict[str, Any]:
+        env = telemetry_runtime.search_github_context(repo=repo, query=query, limit=limit)
+        return env.model_dump(mode="json")
+
+    @app.get("/api/proposals")
+    def list_proposals() -> dict[str, Any]:
+        pdir = effective_cfg.proposals_dir
+        proposals: list[dict[str, Any]] = []
+        if pdir.is_dir():
+            root = pdir.resolve()
+            redactor = SessionRedactor(session_id="proposals-view")
+            for entry in sorted(pdir.glob("*.md"), key=lambda p: p.name, reverse=True):
+                try:
+                    resolved = entry.resolve()
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(root) or not resolved.is_file():
+                    continue
+                stat = resolved.stat()
+                raw_text = resolved.read_text(encoding="utf-8", errors="replace")
+                safe_preview, _ = redactor.redact_text(raw_text[:2048])
+                rb_id = entry.stem.split("_", 1)[0]
+                proposals.append(
+                    {
+                        "filename": entry.name,
+                        "runbook_id": rb_id,
+                        "created_at": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
+                        "size_bytes": stat.st_size,
+                        "preview_md": safe_preview,
+                    }
+                )
+        return {"proposals": proposals, "auto_indexed": False}
+
+    @app.post("/api/proposals")
+    def create_proposal(req: ProposalRequest) -> dict[str, Any]:
+        idem_key = (
+            req.idempotency_key.strip()
+            if req.idempotency_key and req.idempotency_key.strip()
+            else ProposedAction.build_idempotency_key(
+                req.incident_id,
+                "propose_runbook_pr",
+                {
+                    "runbook_id": req.runbook_id,
+                    "proposed_diff_md": req.proposed_diff_md,
+                    "evidence_refs": req.evidence_refs,
+                },
+            )
+        )
+        redactor = SessionRedactor(session_id=req.incident_id)
+        safe_approver, _ = redactor.redact_text(req.approver)
+        actions = ActionsRuntime(
+            audit_repo=audit_repo,
+            settings=effective_cfg,
+            redactor=redactor,
+            enable_writes=True,
+            incident_id=req.incident_id,
+            thread_id=f"proposal-{req.incident_id}",
+            actor=safe_approver,
+            clock=clock,
+        )
+        env = actions.propose_runbook_pr(
+            runbook_id=req.runbook_id,
+            proposed_diff_md=req.proposed_diff_md,
+            evidence_refs=req.evidence_refs,
+            idempotency_key=idem_key,
+            dry_run=False,
+        )
+        if not env.ok or not isinstance(env.data, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="; ".join(env.warnings) or env.error_code or "Proposal rejected",
+            )
+        raw_path = env.data.get("proposal_path")
+        filename = Path(str(raw_path)).name if raw_path else f"{req.runbook_id}.md"
+        return {
+            "filename": filename,
+            "runbook_id": req.runbook_id,
+            "idempotency_key": idem_key,
+            "deduplicated": bool(env.data.get("deduplicated", False)),
+            "auto_indexed": False,
+            "receipt": env.data.get("receipt"),
+        }
 
     app.mount("/", mcp_guarded)
     return app

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AuditView } from "./components/AuditView";
+import { ConnectorsView } from "./components/ConnectorsView";
 import { ControlRail } from "./components/ControlRail";
 import { DiagnosisPanel } from "./components/DiagnosisPanel";
 import { EvalSnapshotView } from "./components/EvalSnapshotView";
@@ -65,7 +66,7 @@ const EMPTY_REDACTION: RedactionSummary = {
 function readInitialTab(): ActiveTab {
   try {
     const q = new URLSearchParams(window.location.search).get("tab");
-    if (q === "eval" || q === "audit" || q === "console") return q;
+    if (q === "eval" || q === "audit" || q === "connectors" || q === "console") return q;
   } catch {
     // Ignore location errors.
   }
@@ -552,6 +553,8 @@ export function App() {
         {activeTab === "eval" && <EvalSnapshotView />}
 
         {activeTab === "audit" && <AuditView initialThreadFilter={threadId ?? ""} />}
+
+        {activeTab === "connectors" && <ConnectorsView />}
       </main>
     </div>
   );

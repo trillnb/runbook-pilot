@@ -13,7 +13,9 @@ from runbook_pilot.audit import AuditRepository
 from runbook_pilot.config import load_settings
 from runbook_pilot.graph import TriageRunner
 from runbook_pilot.mcp_server import (
+    ActionsRuntime,
     OriginCheckMiddleware,
+    TelemetryRuntime,
     create_actions_server,
     create_telemetry_server,
 )
@@ -24,8 +26,9 @@ from runbook_pilot.schemas import (
     FaultRule,
     FaultType,
     IncidentInput,
+    ProposedAction,
 )
-from runbook_pilot.security import PolicyViolationError
+from runbook_pilot.security import BearerAuthMiddleware, PolicyViolationError
 
 app = typer.Typer(
     name="runbookpilot",
@@ -155,6 +158,80 @@ def eval_cmd(
     typer.echo(report.summary_markdown)
     if exit_code != 0:
         raise typer.Exit(code=exit_code)
+
+
+@app.command("local-logs")
+def local_logs_cmd(
+    file: str = typer.Option(..., "--file", help="Log filename inside data/local_logs/."),
+    query: str | None = typer.Option(None, "--query", help="Optional substring filter."),
+    limit: int = typer.Option(25, "--limit", min=1, max=50, help="Max lines to return."),
+) -> None:
+    """Read a sandboxed local .jsonl/.log file with pre-return PII/secret redaction."""
+    settings = load_settings()
+    rt = TelemetryRuntime(settings=settings)
+    env = rt.read_local_log_file(filename=file, query=query, limit=limit)
+    typer.echo(env.model_dump_json(indent=2))
+    if not env.ok:
+        raise typer.Exit(code=1)
+
+
+@app.command("github-context")
+def github_context_cmd(
+    repo: str = typer.Option(..., "--repo", help="GitHub repository slug (owner/repo)."),
+    query: str = typer.Option(..., "--query", help="Search query for issues and PRs."),
+    limit: int = typer.Option(10, "--limit", min=1, max=20, help="Max items to return."),
+) -> None:
+    """Search GitHub Issues/PRs read-only (SSRF-guarded, pre-redacted)."""
+    settings = load_settings()
+    rt = TelemetryRuntime(settings=settings)
+    env = rt.search_github_context(repo=repo, query=query, limit=limit)
+    typer.echo(env.model_dump_json(indent=2))
+    if not env.ok:
+        raise typer.Exit(code=1)
+
+
+@app.command("propose-runbook")
+def propose_runbook_cmd(
+    runbook_id: str = typer.Option(..., "--runbook-id", help="Target runbook identifier."),
+    diff_file: Path = typer.Option(  # noqa: B008
+        ...,
+        "--diff-file",
+        exists=True,
+        dir_okay=False,
+        help="Path to proposed Markdown diff file.",
+    ),
+    evidence_ref: list[str] = typer.Option(  # noqa: B008
+        [],
+        "--evidence-ref",
+        help="Verified evidence ref(s) backing this proposal (repeatable).",
+    ),
+    incident_id: str = typer.Option("INC-CLI-PROP", "--incident-id", help="Incident identifier."),
+) -> None:
+    """Write a redacted runbook proposal draft into data/runbook_proposals/ (never auto-indexes)."""
+    settings = load_settings()
+    diff_md = diff_file.read_text(encoding="utf-8")
+    idem_key = ProposedAction.build_idempotency_key(
+        incident_id,
+        "propose_runbook_pr",
+        {"runbook_id": runbook_id, "proposed_diff_md": diff_md, "evidence_refs": evidence_ref},
+    )
+    with AuditRepository(settings.sqlite_path) as audit_repo:
+        actions = ActionsRuntime(
+            audit_repo=audit_repo,
+            settings=settings,
+            enable_writes=True,
+            incident_id=incident_id,
+        )
+        env = actions.propose_runbook_pr(
+            runbook_id=runbook_id,
+            proposed_diff_md=diff_md,
+            evidence_refs=evidence_ref,
+            idempotency_key=idem_key,
+            dry_run=False,
+        )
+    typer.echo(env.model_dump_json(indent=2))
+    if not env.ok:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -406,8 +483,18 @@ def mcp(
         else:
             import uvicorn
 
-            http_app = OriginCheckMiddleware(
+            bearer_secret = (
+                settings.mcp_bearer_token.get_secret_value()
+                if settings.mcp_bearer_token is not None
+                else None
+            )
+            authed_app = BearerAuthMiddleware(
                 server.streamable_http_app(),
+                static_token=bearer_secret,
+                protected_paths=("/mcp",),
+            )
+            http_app = OriginCheckMiddleware(
+                authed_app,
                 allowed_origins=settings.allowed_origins,
             )
             typer.echo(

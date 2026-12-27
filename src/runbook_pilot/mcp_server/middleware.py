@@ -26,7 +26,7 @@ from runbook_pilot.security.redactor import SessionRedactor, hash_payload
 
 T = TypeVar("T")
 
-_TRUNCABLE_LIST_KEYS = ("entries", "lines", "points", "deployments", "chunks")
+_TRUNCABLE_LIST_KEYS = ("entries", "lines", "points", "deployments", "chunks", "items")
 
 
 def _json_size_bytes(payload: Any) -> int:

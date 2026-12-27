@@ -9,7 +9,7 @@ export type ConfidenceTier = "high" | "medium" | "low";
 export type BlastRadius = "none" | "low" | "medium" | "high";
 export type RunMode = "replay" | "live";
 export type Language = "en" | "ru";
-export type ActiveTab = "console" | "eval" | "audit";
+export type ActiveTab = "console" | "eval" | "audit" | "connectors";
 
 export type FaultType =
   | "timeout"
@@ -394,4 +394,96 @@ export interface EvalReport {
   scenarios: EvalScenarioResult[];
   matrix?: EvalMatrixCell[];
   summary_markdown?: string;
+}
+
+/* --- Phase F7: v0.5 Connectors & Runbook Proposals --- */
+
+export interface ToolEnvelope<T> {
+  ok: boolean;
+  tool: string;
+  partial: boolean;
+  truncated: boolean;
+  next_cursor: string | null;
+  warnings: string[];
+  error_code: string | null;
+  retry_after_sec: number | null;
+  redaction: RedactionSummary;
+  fault_injected: FaultType | null;
+  data: T | null;
+}
+
+export interface LocalLogFile {
+  name: string;
+  size_bytes: number;
+  format: "jsonl" | "log";
+}
+
+export interface LocalLogsListResponse {
+  files: LocalLogFile[];
+}
+
+export interface LocalLogEntry {
+  log_id?: string;
+  ts?: string | null;
+  service?: string | null;
+  level?: string | null;
+  message: string;
+  trace_id?: string | null;
+  deployment_id?: string | null;
+  line_number?: number;
+}
+
+export interface LocalLogReadData {
+  filename: string;
+  format: "jsonl" | "log";
+  entries: LocalLogEntry[];
+  total_matched: number;
+}
+
+export interface GitHubContextItem {
+  number: number;
+  kind: string;
+  title: string;
+  state: string;
+  url: string;
+  updated_at: string;
+  author: string;
+  body_excerpt: string;
+}
+
+export interface GitHubSearchData {
+  repo: string;
+  query: string;
+  items: GitHubContextItem[];
+}
+
+export interface RunbookProposalItem {
+  filename: string;
+  runbook_id: string;
+  created_at: string;
+  size_bytes: number;
+  preview_md: string;
+}
+
+export interface ProposalsListResponse {
+  proposals: RunbookProposalItem[];
+  auto_indexed: boolean;
+}
+
+export interface CreateProposalRequest {
+  runbook_id: string;
+  proposed_diff_md: string;
+  evidence_refs: string[];
+  incident_id?: string;
+  approver?: string;
+  idempotency_key?: string;
+}
+
+export interface CreateProposalResponse {
+  filename: string;
+  runbook_id: string;
+  idempotency_key: string;
+  deduplicated: boolean;
+  auto_indexed: boolean;
+  receipt: ExecutionReceipt;
 }

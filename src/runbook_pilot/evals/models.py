@@ -39,6 +39,8 @@ class EvalScenario(BaseModel):
     hitl_decision: ApprovalDecision | None = None
     test_double_resume: bool = False
     test_spoofed_readonly_hint: bool = False
+    test_local_log_file: str | None = None
+    test_propose_runbook_id: str | None = None
     clock_iso: str | None = None
     as_of: str = "2026-12-26"
     budget_limits: BudgetLimits | None = None

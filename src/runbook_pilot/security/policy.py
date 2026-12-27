@@ -68,6 +68,8 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "get_service_status",
         "get_recent_deployments",
         "search_runbooks_mcp",
+        "read_local_log_file",
+        "search_github_context",
     }
 )
 

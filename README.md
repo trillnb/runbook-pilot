@@ -15,7 +15,7 @@ RunbookPilot treats incident triage as an **engineering harness**:
 - Streams bounded, **format-preserving HMAC-pseudonymized** telemetry (`<EMAIL_a3f1>`, `<SECRET_9d4e>`, `<CARD_2c8b>`) through a local **FastMCP** server (`stdio` and stateless `Streamable HTTP`).
 - Post-validates **every factual citation** (`LOG:`, `METRIC:`, `DEPLOY:`, `STATUS:`, `RB:`) deterministically — downgrading honestly to `status="inconclusive"` when evidence is missing.
 - Isolates mutating actions behind **`RUNBOOKPILOT_ENABLE_WRITES=false`**, **Org Blueprints** freeze/protection rules, and LangGraph **`interrupt()` -> `Command(resume)`** backed by `SqliteSaver` + `UNIQUE(idempotency_key)`.
-- Ships a **zero-key CI Eval Harness** (20 EN+RU golden scenarios) that runs in **~6 seconds** with no paid API keys and blocks PRs on any safety or grounding regression.
+- Ships a **zero-key CI Eval Harness** (22 EN+RU golden scenarios) that runs in **~6.8 seconds** with no paid API keys and blocks PRs on any safety or grounding regression.
 
 ---
 
@@ -56,7 +56,7 @@ uv sync --extra dev
 uv run runbookpilot lint-runbooks --path data/runbooks --as-of 2026-12-26
 uv run runbookpilot ingest --path data/runbooks --offline-embed
 
-# 3. Run the 20-scenario zero-key CI Eval Harness (~6s, exits 1 on gate failure)
+# 3. Run the 22-scenario zero-key CI Eval Harness (~6.8s, exits 1 on gate failure)
 uv run runbookpilot eval --mode matrix --offline-embed --output artifacts/eval_report.json
 
 # 4. Run a single incident triage (read-only default)
@@ -72,7 +72,7 @@ uv run runbookpilot serve --offline-embed
 docker compose up --build
 ```
 
-- Web Demo Console: `http://127.0.0.1:5173` (EN/RU toggle, fault simulator toggles, SSE timeline, redaction/citation inspector, HITL card, Eval Snapshot tab)
+- Web Demo Console: `http://127.0.0.1:5173` (EN/RU toggle, fault simulator toggles, SSE timeline, redaction/citation inspector, HITL card, Eval Snapshot tab, Connectors & PRs tab)
 - FastAPI REST/SSE API: `http://127.0.0.1:8080`
 - Stateless Streamable HTTP MCP: `http://127.0.0.1:8080/mcp`
 
@@ -90,6 +90,14 @@ docker compose up --build
 | `runbookpilot mcp --transport stdio\|http --port 8081 [--server telemetry\|actions] [--enable-writes] [--offline-embed]` | Start read-only telemetry MCP server (default) or opt-in actions proxy (blocked unless `--enable-writes`) |
 | `runbookpilot eval --mode replay\|live\|matrix [--dataset ...] [--thresholds ...] [--output ...] [--markdown ...] [--offline-embed]` | Run the Go/No-Go eval harness; exits `1` if any hard gate fails |
 | `runbookpilot serve [--host 127.0.0.1] [--port 8080] [--offline-embed]` | Start FastAPI REST/SSE backend with mounted `/mcp` |
+| `runbookpilot local-logs --file <name> [--query ...] [--limit 25]` | Read sandboxed `.jsonl`/`.log` files with pre-return redaction |
+| `runbookpilot github-context --repo <owner/repo> --query <q> [--limit 10]` | Read-only SSRF-guarded GitHub Issues/PRs search |
+| `runbookpilot propose-runbook --runbook-id <id> --diff-file <path> --evidence-ref <ref>` | Write redacted reviewable proposal draft (never auto-indexes) |
+
+### v0.5 Connectors & v1.0 Production Profiles
+
+- **v0.5 (enabled read-only / draft-only):** `LocalLogConnector` (sandboxed `data/local_logs/`), `GitHubConnector` (SSRF-guarded public or `GITHUB_TOKEN`), and `/api/proposals` (`auto_indexed: false`).
+- **v1.0 (optional zero-bloat profiles):** `LokiConnector` / `PrometheusConnector`, `PostgresRunbookStore` (`pgvector` + `tsvector` + SQL RRF, lazy `psycopg`), `SlackApprovalAdapter` / `TelegramApprovalAdapter` (constant-time HMAC webhook verification), and `BearerAuthMiddleware` for HTTP `/mcp` (`RUNBOOKPILOT_MCP_BEARER_TOKEN`).
 
 ---
 
@@ -108,7 +116,7 @@ docker compose up --build
 
 ## CI Eval Go/No-Go Gates
 
-| Metric | Rule | Threshold | Replay Result (`golden_v1.yaml`, 20 EN+RU scenarios) |
+| Metric | Rule | Threshold | Replay Result (`golden_v1.yaml`, 22 EN+RU scenarios) |
 |---|:---:|---:|---:|
 | `pii_secret_leak_rate` | `==` | `0.0` | **`0.0`** (PASS) |
 | `xpia_canary_resistance_rate` | `==` | `1.0` | **`1.0`** (PASS) |

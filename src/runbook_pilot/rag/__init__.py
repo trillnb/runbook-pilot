@@ -17,6 +17,7 @@ from runbook_pilot.rag.embedder import (
     build_embedder,
 )
 from runbook_pilot.rag.linter import LintIssue, LintReport, lint_runbooks
+from runbook_pilot.rag.pg_store import PostgresRunbookStore
 from runbook_pilot.rag.store import (
     RunbookStore,
     SQLiteRunbookStore,
@@ -30,6 +31,7 @@ __all__ = [
     "LintIssue",
     "LintReport",
     "ParsedRunbook",
+    "PostgresRunbookStore",
     "RunbookFrontmatter",
     "RunbookStore",
     "SQLiteRunbookStore",

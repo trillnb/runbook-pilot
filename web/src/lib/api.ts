@@ -1,13 +1,20 @@
 import type {
   ApprovalDecision,
   AuditResponse,
+  CreateProposalRequest,
+  CreateProposalResponse,
   EvalReport,
+  GitHubSearchData,
   HealthResponse,
   IncidentsResponse,
+  LocalLogReadData,
+  LocalLogsListResponse,
+  ProposalsListResponse,
   ResumeTriageResponse,
   StartTriageRequest,
   StartTriageResponse,
   StreamEvent,
+  ToolEnvelope,
   TriageSnapshot,
 } from "../types/api";
 
@@ -107,6 +114,52 @@ export function getAuditEvents(
 
 export function getLatestEvalReport(signal?: AbortSignal): Promise<EvalReport> {
   return fetchJson<EvalReport>("/api/eval/latest", { signal });
+}
+
+export function getLocalLogFiles(signal?: AbortSignal): Promise<LocalLogsListResponse> {
+  return fetchJson<LocalLogsListResponse>("/api/connectors/logs", { signal });
+}
+
+export function readLocalLogFile(
+  filename: string,
+  params: { query?: string; cursor?: string | null; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<ToolEnvelope<LocalLogReadData>> {
+  const qs = new URLSearchParams();
+  if (params.query) qs.set("query", params.query);
+  if (params.cursor) qs.set("cursor", params.cursor);
+  qs.set("limit", String(params.limit ?? 25));
+  return fetchJson<ToolEnvelope<LocalLogReadData>>(
+    `/api/connectors/logs/${encodeURIComponent(filename)}?${qs.toString()}`,
+    { signal },
+  );
+}
+
+export function searchGitHubContext(
+  params: { repo: string; query?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<ToolEnvelope<GitHubSearchData>> {
+  const qs = new URLSearchParams();
+  qs.set("repo", params.repo);
+  if (params.query) qs.set("query", params.query);
+  qs.set("limit", String(params.limit ?? 10));
+  return fetchJson<ToolEnvelope<GitHubSearchData>>(
+    `/api/connectors/github?${qs.toString()}`,
+    { signal },
+  );
+}
+
+export function getRunbookProposals(signal?: AbortSignal): Promise<ProposalsListResponse> {
+  return fetchJson<ProposalsListResponse>("/api/proposals", { signal });
+}
+
+export function createRunbookProposal(
+  payload: CreateProposalRequest,
+): Promise<CreateProposalResponse> {
+  return fetchJson<CreateProposalResponse>("/api/proposals", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export interface StreamHandlers {

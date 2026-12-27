@@ -1,0 +1,6 @@
+2026-12-26T11:05:00Z INFO payments-ru Выкатка релиза v1.12.4 WEBHOOK_HANDLER_TIMEOUT_MS=1500
+2026-12-26T11:12:15Z ERROR payments-ru ERR_PAY_WEBHOOK_504 таймаут платёжного вебхука от эквайринга, заказ pending_confirmation
+2026-12-26T11:14:02Z WARN payments-ru Обращение L2 от support.ru@corp.example телефон=+7 (999) 555-01-77 ожидание подтверждения
+2026-12-26T11:16:30Z ERROR payments-ru ERR_PAY_WEBHOOK_504 повторная доставка вебхука: рост queue_lag=1940
+2026-12-26T11:19:45Z WARN payments-ru Проверка пула соединений orders-db: db_pool_used_pct=96.2
+2026-12-26T11:22:10Z INFO payments-ru Временная буферизация вебхуков в очереди повторов активна

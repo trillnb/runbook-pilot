@@ -241,6 +241,45 @@
 
 ---
 
-## Фаза Ф7 — Эволюция v0.5 → v1.0 (GitHub Issues/PRs, локальные логи, PostgreSQL/pgvector, Slack/Telegram HITL, OAuth 2.1) — `NEXT`
+## Фаза Ф7 — Эволюция v0.5 → v1.0 (GitHub Issues/PRs, локальные логи, PR-предложения, Loki/Prometheus, PostgreSQL/pgvector, Slack/Telegram HITL, Bearer/OAuth 2.1, 2026-12-27) — `DONE`
 
-*(Запланировано на пост-MVP этап.)*
+- **Цель фазы (v0.5 → v1.0 Evolution):** расширить RunbookPilot без нарушения zero-key CI и 8 инвариантов — добавить реальные read-only v0.5 коннекторы (`GitHubConnector`, `LocalLogConnector`), два новых MCP-инструмента (`search_github_context`, `read_local_log_file`) строго по `.claude/skills/add-mcp-tool/SKILL.md`, поток черновиков `propose_runbook_pr` + `/api/proposals` (с гарантией Anti-Memory-Poisoning), 2 новых eval-сценария (итого 22 в `golden_v1.yaml`) по `.claude/skills/add-eval-scenario/SKILL.md`, 4-ю вкладку Web UI `Connectors & PRs` и опциональные v1.0 prod-профили (`LokiConnector`, `PrometheusConnector`, `PostgresRunbookStore`, `SlackApprovalAdapter`, `TelegramApprovalAdapter`, `BearerAuthMiddleware`).
+- **Участники команды:**
+  - **Backend Engineer:** реализация `src/runbook_pilot/connectors/{__init__,github,local_logs,observability,notifications}.py`, `src/runbook_pilot/rag/pg_store.py`, `src/runbook_pilot/security/auth.py`, регистрация `read_local_log_file` & `search_github_context` в `ToolPolicyRegistry` (`READ_ONLY_TOOLS` = 8 инструментов), `TelemetryRuntime`, `create_telemetry_server()`, добавление 5 REST-эндпоинтов в `api/app.py`, 3 CLI-команд (`local-logs`, `github-context`, `propose-runbook`), 2 новых EN-сценариев в `evals/datasets/golden_v1.yaml` (22 всего), демо-логов `data/local_logs/{checkout_api_sample.jsonl,payments_ru_sample.log}`, обновление `docs/BENCHMARK_RESULTS.md`, `README.md`, `README.ru.md` и исправление всех 7 замечаний ревью/QA.
+  - **Frontend Engineer:** разработка 4-й вкладки `Connectors & PRs` / `Коннекторы и PR` (`web/src/components/ConnectorsView.tsx`, roving-tabindex навигация в `TopBar.tsx`, EN/RU паритет, чистый `TokenizedText` без `dangerouslySetInnerHTML`, строгая проверка `https:` в `getSafeHttpsUrl` с блокировкой `javascript:` URL из ненадёжных GitHub-ответов, отображение `ToolEnvelope.warnings` включая XPIA-предупреждения, форма черновиков PR с бейджем `auto_indexed: false`) и 2 точечные полировки по ревью.
+  - **QA / Test Engineer:** 10 новых тестов в `tests/test_connectors_v05.py` (6 тестов, включая оба MCP-транспорта `stdio` и stateless `Streamable HTTP`, Anti-Memory-Poisoning, traversal/symlink-блокировки, CLI/API) и `tests/test_prod_profiles_v10.py` (4 теста на SSRF Loki/Prometheus, HMAC Slack/Telegram, `PostgresRunbookStore` DDL/RRF без `psycopg`, `BearerAuthMiddleware`), поимка критичного fail-open бага в `config.py` и полный прогон Ф7-гейта (`153 passed`).
+  - **Tech Lead & Documenter:** архитектурный, security- и skills-аудит Backend + Frontend + QA против `CLAUDE.md`, `.claude/skills/add-mcp-tool/SKILL.md`, `.claude/skills/add-eval-scenario/SKILL.md` и всех 6 UI-скиллов, независимый прогон всего Ф7-гейта, финализация `DEVLOG.md` и `PLAN.md`.
+- **Ключевые архитектурные и security-решения:**
+  - **Strict Skills Compliance:** оба новых read-only MCP-инструмента (`read_local_log_file`, `search_github_context`) зарегистрированы в локальном `ToolPolicyRegistry`, возвращают `ToolEnvelope[T]`, проходят через единый `MCPToolMiddleware` (redaction + XPIA-детекция + payload byte cap + audit), подключены к `FaultSimulator` и протестированы на `stdio` и stateless `Streamable HTTP`.
+  - **Anti-Memory-Poisoning:** `POST /api/proposals`, `runbookpilot propose-runbook` и `propose_runbook_pr` сохраняют предварительно отредактированные черновики строго в `data/runbook_proposals/`, возвращают `auto_indexed: false` и никогда не модифицируют `data/runbooks/` или индекс `SQLiteRunbookStore`.
+  - **Zero-Bloat v1.0 Prod Profiles:** `PostgresRunbookStore` использует ленивый `importlib.import_module("psycopg")` со статическим параметризованным `RRF_SEARCH_SQL` (`pgvector` + `tsvector` + `FULL OUTER JOIN`); `LokiConnector` и `PrometheusConnector` строго проверяют URL через `SSRFGuard` с `follow_redirects=False`; `SlackApprovalAdapter` (`v0=HMAC-SHA256`, replay window `<= 300s`), `TelegramApprovalAdapter` и `BearerAuthMiddleware` (RFC 6750 `WWW-Authenticate` + scopes) используют `hmac.compare_digest` и не логируют сырые секреты.
+  - **Замороженный контракт Ф0 (`schemas.py`)** остался полностью нетронутым на протяжении всех фаз `Ф0 → Ф7`; расширения `config.py` — исключительно опциональные zero-key поля.
+- **Коммуникация команды и найденные на ревью/QA баги (исправлены и проверены):**
+  1. **[CRITICAL — QA Catch, Backend] Fail-open `Settings(mcp_bearer_token=...)` (`config.py`):** избыточные `validation_alias="RUNBOOKPILOT_MCP_BEARER_TOKEN"` / `"RUNBOOKPILOT_POSTGRES_DSN"` при `extra="ignore"` без `populate_by_name=True` тихо отбрасывали переданный в конструктор `Settings(mcp_bearer_token=...)` в `None`, из-за чего `/mcp` возвращал `200` вместо `401`. Удалены избыточные алиасы и добавлен `populate_by_name=True` в `SettingsConfigDict` (проверены оба пути: kwargs и env-переменные).
+  2. **[HIGH — Tech Lead, Backend] Отсутствие `BearerAuthMiddleware` в standalone CLI `mcp --transport http` (`cli.py`):** `api/app.py` оборачивал `/mcp` в `BearerAuthMiddleware`, а `runbookpilot mcp --transport http` — только в `OriginCheckMiddleware`. Добавлена аналогичная обёртка `BearerAuthMiddleware` внутри `OriginCheckMiddleware`.
+  3. **[HIGH — Tech Lead, Backend] Контрактный конфликт `GET /api/connectors/github` (`api/app.py`, `telemetry_server.py`):** пустой `query` по умолчанию из `ConnectorsView.tsx` вызывал HTTP `422` (`min_length=1`). Параметр `query` сделан опциональным (`default=""`), с безопасным делегированием на `list_recent_prs(repo, state="all", limit=limit)`.
+  4. **[MEDIUM — Tech Lead, Backend] Пропущенный ключ `"items"` в `_TRUNCABLE_LIST_KEYS` (`mcp_server/middleware.py`):** добавлен `"items"`, чтобы `search_github_context` корректно усекал список при превышении `max_tool_payload_bytes`, а не сбрасывал `data=None`.
+  5. **[MEDIUM — Tech Lead, Backend] Fail-closed парсинг `override_blueprint` (`connectors/notifications.py`):** `bool(payload.get("override_blueprint", False))` в Slack/Telegram-адаптерах заменён на строгую проверку `payload.get("override_blueprint") is True` (строки `"false"`/`"true"` больше не обходят Org Blueprints).
+  6. **[LOW — Tech Lead, Backend] Пост-резолв проверка расширения в `LocalLogConnector.list_files()` и невалидный JSON/NaN в `observability.py`:** добавлена проверка `resolved.suffix.lower() in _ALLOWED_SUFFIXES` после `entry.resolve()`, а также перехват `ValueError` на `response.json()` и фильтрация нечисловых/`NaN`/`inf` значений Prometheus.
+  7. **[LOW — Tech Lead, Frontend & Docs] Полировка `ConnectorsView.tsx` и синхронизация счётчика сценариев в `README*.md`:** бейдж рендерит ``auto_indexed: {String(autoIndexed)}``, добавлены `logQueryRef` (сохраняет фильтр при Refresh) и монотонный `logReqIdRef` (защита от гонок при быстром переключении файлов); в `README.md` и `README.ru.md` обновлено число сценариев (`20` → `22`) и добавлено упоминание вкладки `Connectors & PRs`.
+- **Результаты прогона финального гейта Ф7 (`D:\runbook-pilot`, zero-key):**
+  - `uv run ruff check src tests evals` — **All checks passed!** (0 ошибок)
+  - `uv run mypy src` — **Success: no issues found in 45 source files**
+  - `uv run pytest` — **153 passed** (`29.62s` в чистом прогоне QA / `30.49s` в параллельном прогоне с Vite-сборкой)
+  - `uv run runbookpilot eval --mode replay --offline-embed --output artifacts/eval_report.json` — **PASS (exit `0`, 22/22 = 100.0%, 11/11 hard gates PASS, `p95 = 209.3 ms`, `$0.00`)**
+  - `web`: `npx.cmd tsc --noEmit && npm.cmd run build` — **✓ built in 2.82s** (`dist/assets/index-BAP9UxaK.css` 24.49 kB / 4.58 kB gzip, `dist/assets/index-D_Rf0KAq.js` 257.34 kB / 75.62 kB gzip)
+- **Созданные и изменённые файлы:**
+  - `src/runbook_pilot/connectors/{__init__,github,local_logs,observability,notifications}.py`
+  - `src/runbook_pilot/rag/{__init__,pg_store}.py`
+  - `src/runbook_pilot/security/{__init__,auth,policy}.py`
+  - `src/runbook_pilot/mcp_server/{middleware,telemetry_server}.py`
+  - `src/runbook_pilot/{api/app,cli,config}.py`
+  - `src/runbook_pilot/evals/{models,harnesses/runbook_pilot_runner}.py`, `evals/datasets/golden_v1.yaml`
+  - `data/local_logs/{checkout_api_sample.jsonl,payments_ru_sample.log}`
+  - `web/src/{App.tsx,components/TopBar.tsx,components/ConnectorsView.tsx,types/api.ts,lib/api.ts,i18n/en.ts,i18n/ru.ts,styles/app.css}`
+  - `tests/test_connectors_v05.py`, `tests/test_prod_profiles_v10.py`
+  - `README.md`, `README.ru.md`, `docs/BENCHMARK_RESULTS.md`, `docs/DEVLOG.md`, `docs/PLAN.md`
+
+---
+
+**Итог дорожной карты (`Ф0 → Ф7`):** все фазы завершены (`done`), все 8 инженерных инвариантов и 11 hard-гейтов CI Eval Harness зелёные в zero-key режиме.

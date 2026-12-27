@@ -17,7 +17,7 @@
 | **Ф4** | LangGraph State Machine, Bounded Recovery, HITL и адаптеры LLM | `graph/{state,nodes,builder,recovery,llm}.py` (`ReplayLLM` + **Google Gemini API** + OpenAI/Anthropic/Ollama), `SqliteSaver`, `interrupt()` + `Command(resume)` | Double-resume = ровно 1 выполнение; `100%` citation validator; `inconclusive` fallback; budget caps и fault recovery зелёные | `done` |
 | **Ф5** | CI Eval Harness + эксперимент `Models vs Harnesses` + Go/No-Go gate | `evals/{datasets/golden_v1.yaml,graders/,harnesses/,run_eval.py,thresholds.yaml}`, GitHub Actions eval job + кэш `fastembed` | `runbookpilot eval --mode replay` <30s zero-key; hard-гейты (0% PII, 100% XPIA, 100% cites, 0 unauth writes) ломают CI при регрессии | `done` |
 | **Ф6** | FastAPI/SSE + компактный React Demo + Docs + первый замер Gemini | `api/app.py`, `cli.py`, `web/` (React+Vite+TS, EN/RU toggle, fault toggles, SSE timeline, HITL card), `docker-compose.yml`, `README.md`, `README.ru.md`, `docs/BENCHMARK_RESULTS.md` | `docker compose up` без ключей работает; e2e сценарии зелёные; реальные цифры `models vs harnesses` (если передан `GEMINI_API_KEY`) | `done` |
-| **Ф7** | Эволюция v0.5 → v1.0 | **v0.5:** реальный read-only коннектор **GitHub Issues / PRs** + локальные файлы логов + `propose_runbook_pr`; **v1.0:** Loki/Prometheus, PostgreSQL/`pgvector`/`AsyncPostgresSaver`, Slack/Telegram HITL, OAuth 2.1 | Прогон на реальном GitHub-репозитории и локальных логах | `next` |
+| **Ф7** | Эволюция v0.5 → v1.0 | **v0.5:** реальный read-only коннектор **GitHub Issues / PRs** + локальные файлы логов + `propose_runbook_pr`; **v1.0:** Loki/Prometheus, PostgreSQL/`pgvector`/`AsyncPostgresSaver`, Slack/Telegram HITL, OAuth 2.1 | Прогон на реальном GitHub-репозитории и локальных логах | `done` |
 
 ---
 

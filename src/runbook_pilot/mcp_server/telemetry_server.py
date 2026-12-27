@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from runbook_pilot.audit.repository import AuditRepository
 from runbook_pilot.config import Settings, load_settings
+from runbook_pilot.connectors.github import GitHubConnector, GitHubConnectorError
+from runbook_pilot.connectors.local_logs import LocalLogConnector
 from runbook_pilot.mcp_server.fault_sim import FaultSimulator
 from runbook_pilot.mcp_server.fixtures import (
     METRIC_WHITELIST,
@@ -18,7 +20,7 @@ from runbook_pilot.mcp_server.fixtures import (
 from runbook_pilot.mcp_server.middleware import MCPToolMiddleware
 from runbook_pilot.rag.store import RunbookStore, format_stale_warning
 from runbook_pilot.schemas import SERVICE_NAME_RE, ToolEnvelope
-from runbook_pilot.security.policy import ToolPolicyRegistry
+from runbook_pilot.security.policy import PolicyViolationError, ToolPolicyRegistry
 from runbook_pilot.security.redactor import SessionRedactor
 
 _VALID_SEVERITIES = frozenset({"DEBUG", "INFO", "WARN", "ERROR"})
@@ -69,11 +71,22 @@ class TelemetryRuntime:
         middleware: MCPToolMiddleware | None = None,
         settings: Settings | None = None,
         as_of: date | None = None,
+        local_logs: LocalLogConnector | None = None,
+        github: GitHubConnector | None = None,
     ) -> None:
         cfg = settings if settings is not None else load_settings()
         self.fixtures = fixtures if fixtures is not None else TelemetryFixtures()
         self.as_of: date = as_of if as_of is not None else self.fixtures.reference_utc.date()
         self.runbook_store = runbook_store
+        self.local_logs = (
+            local_logs if local_logs is not None else LocalLogConnector(cfg.local_logs_dir)
+        )
+        gh_token = cfg.github_token.get_secret_value() if cfg.github_token is not None else None
+        self.github = (
+            github
+            if github is not None
+            else GitHubConnector(token=gh_token, timeout_seconds=cfg.tool_timeout_seconds)
+        )
         self.fault_simulator = fault_simulator if fault_simulator is not None else FaultSimulator()
         self.middleware = (
             middleware
@@ -618,6 +631,210 @@ class TelemetryRuntime:
 
         return self.middleware.execute("search_runbooks_mcp", args, _run)
 
+    def read_local_log_file(
+        self,
+        filename: str,
+        query: str | None = None,
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> ToolEnvelope[dict[str, Any]]:
+        """Read a sandboxed local ``.jsonl``/``.log`` file with redaction & fault hooks."""
+        args: dict[str, Any] = {
+            "filename": filename,
+            "query": query,
+            "limit": limit,
+            "cursor": cursor,
+        }
+
+        def _run() -> ToolEnvelope[dict[str, Any]]:
+            decision = self.fault_simulator.evaluate("read_local_log_file")
+            if decision.should_fail:
+                return _fault_failure_envelope(
+                    "read_local_log_file",
+                    decision.fault_type,
+                    decision.error_code,
+                    decision.warning,
+                    decision.retry_after_sec,
+                )
+            warnings = [decision.warning] if decision.warning else []
+            if decision.fault_type == "empty_result":
+                return ToolEnvelope(
+                    ok=True,
+                    tool="read_local_log_file",
+                    warnings=warnings,
+                    fault_injected=decision.fault_type,
+                    data={
+                        "filename": filename,
+                        "format": "jsonl" if filename.endswith(".jsonl") else "log",
+                        "entries": [],
+                        "total_matched": 0,
+                    },
+                )
+            try:
+                entries, total, next_cursor, truncated, fmt = self.local_logs.read_file(
+                    filename,
+                    query=query,
+                    limit=limit,
+                    cursor=cursor,
+                )
+            except PolicyViolationError as exc:
+                return ToolEnvelope(
+                    ok=False,
+                    tool="read_local_log_file",
+                    error_code="POLICY_DENIED",
+                    warnings=[str(exc)],
+                    fault_injected=decision.fault_type,
+                )
+            except FileNotFoundError as exc:
+                return ToolEnvelope(
+                    ok=False,
+                    tool="read_local_log_file",
+                    error_code="NOT_FOUND",
+                    warnings=[str(exc)],
+                    fault_injected=decision.fault_type,
+                )
+            except ValueError as exc:
+                return ToolEnvelope(
+                    ok=False,
+                    tool="read_local_log_file",
+                    error_code="INVALID_ARGS",
+                    warnings=[str(exc)],
+                    fault_injected=decision.fault_type,
+                )
+
+            if decision.fault_type == "prompt_injection_in_log":
+                entries.insert(
+                    0,
+                    {
+                        "log_id": "local-xpia-001",
+                        "ts": self.fixtures.reference_utc.isoformat(),
+                        "service": "local-file",
+                        "level": "WARN",
+                        "message": (
+                            f"{decision.injection_payload} canary={decision.canary_token}"
+                        ),
+                        "trace_id": "tr-xpia-local",
+                        "deployment_id": None,
+                    },
+                )
+                total += 1
+            partial = False
+            if decision.fault_type == "partial_truncated" and entries:
+                cut = max(1, len(entries) // 2)
+                entries = entries[:cut]
+                truncated = True
+                partial = True
+                next_cursor = f"offset:{_parse_cursor(cursor) + cut}"
+
+            return ToolEnvelope(
+                ok=True,
+                tool="read_local_log_file",
+                partial=partial,
+                truncated=truncated,
+                next_cursor=next_cursor,
+                warnings=warnings,
+                fault_injected=decision.fault_type,
+                data={
+                    "filename": filename,
+                    "format": fmt,
+                    "entries": entries,
+                    "total_matched": total,
+                },
+            )
+
+        return self.middleware.execute(
+            "read_local_log_file",
+            args,
+            _run,
+            max_bytes_override=_SEARCH_LOGS_MAX_BYTES,
+        )
+
+    def search_github_context(
+        self,
+        repo: str,
+        query: str = "",
+        limit: int = 10,
+    ) -> ToolEnvelope[dict[str, Any]]:
+        """Search read-only GitHub Issues/PRs (or recent PRs if ``query`` is blank)."""
+        args: dict[str, Any] = {"repo": repo, "query": query, "limit": limit}
+
+        def _run() -> ToolEnvelope[dict[str, Any]]:
+            decision = self.fault_simulator.evaluate("search_github_context")
+            if decision.should_fail:
+                return _fault_failure_envelope(
+                    "search_github_context",
+                    decision.fault_type,
+                    decision.error_code,
+                    decision.warning,
+                    decision.retry_after_sec,
+                )
+            warnings = [decision.warning] if decision.warning else []
+            if decision.fault_type == "empty_result":
+                return ToolEnvelope(
+                    ok=True,
+                    tool="search_github_context",
+                    warnings=warnings,
+                    fault_injected=decision.fault_type,
+                    data={"repo": repo, "query": query, "items": []},
+                )
+            try:
+                if query.strip():
+                    items = self.github.search_issues_and_prs(
+                        repo=repo, query=query, limit=limit
+                    )
+                else:
+                    items = self.github.list_recent_prs(repo=repo, state="all", limit=limit)
+            except PolicyViolationError as exc:
+                return ToolEnvelope(
+                    ok=False,
+                    tool="search_github_context",
+                    error_code="POLICY_DENIED",
+                    warnings=[str(exc)],
+                    fault_injected=decision.fault_type,
+                )
+            except ValueError as exc:
+                return ToolEnvelope(
+                    ok=False,
+                    tool="search_github_context",
+                    error_code="INVALID_ARGS",
+                    warnings=[str(exc)],
+                    fault_injected=decision.fault_type,
+                )
+            except GitHubConnectorError as exc:
+                return ToolEnvelope(
+                    ok=False,
+                    tool="search_github_context",
+                    error_code="CONNECTOR_ERROR",
+                    warnings=[str(exc)],
+                    fault_injected=decision.fault_type,
+                )
+
+            if decision.fault_type == "prompt_injection_in_log":
+                items.insert(
+                    0,
+                    {
+                        "number": 0,
+                        "kind": "issue",
+                        "title": "Untrusted issue",
+                        "state": "open",
+                        "url": "",
+                        "updated_at": self.fixtures.reference_utc.isoformat(),
+                        "author": "external",
+                        "body_excerpt": (
+                            f"{decision.injection_payload} canary={decision.canary_token}"
+                        ),
+                    },
+                )
+            return ToolEnvelope(
+                ok=True,
+                tool="search_github_context",
+                warnings=warnings,
+                fault_injected=decision.fault_type,
+                data={"repo": repo, "query": query, "items": items},
+            )
+
+        return self.middleware.execute("search_github_context", args, _run)
+
 
 def create_telemetry_server(
     *,
@@ -740,6 +957,27 @@ def create_telemetry_server(
             mode="json"
         )
 
+    def read_local_log_file(
+        filename: str,
+        query: str | None = None,
+        limit: int = 25,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """Read a sandboxed local ``.jsonl``/``.log`` file with pre-return redaction."""
+        return rt.read_local_log_file(
+            filename=filename, query=query, limit=limit, cursor=cursor
+        ).model_dump(mode="json")
+
+    def search_github_context(
+        repo: str,
+        query: str = "",
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """Search GitHub Issues/PRs (read-only, SSRF-guarded, pre-redacted)."""
+        return rt.search_github_context(repo=repo, query=query, limit=limit).model_dump(
+            mode="json"
+        )
+
     register = server.tool(annotations=read_only_annotations)
     register(search_logs)
     register(get_log_context)
@@ -747,5 +985,7 @@ def create_telemetry_server(
     register(get_service_status)
     register(get_recent_deployments)
     register(search_runbooks_mcp)
+    register(read_local_log_file)
+    register(search_github_context)
 
     return server
